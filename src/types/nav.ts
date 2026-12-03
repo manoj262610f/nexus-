@@ -1,0 +1,15 @@
+export type NavTab =
+  | 'overview'
+  | 'live'
+  | 'incidents'
+  | 'scenarios'
+  | 'investigation'
+  | 'root-cause'
+  | 'recovery'
+  | 'approvals'
+  | 'topology'
+  | 'audit'
+  | 'analytics'
+  | 'settings'
+  | 'logs'
+  | 'health';

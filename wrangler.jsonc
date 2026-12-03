@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nexus-ai-incident-intelligence",
+  "main": "worker/index.ts",
+  "compatibility_date": "2025-03-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "nexus_ai_db",
+      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+    }
+  ],
+  "vars": {
+    "ENVIRONMENT": "production",
+    "STORAGE_MODE": "cloudflare-d1",
+    "GEMINI_MODEL": "gemini-4-hydrogen"
+  }
+}

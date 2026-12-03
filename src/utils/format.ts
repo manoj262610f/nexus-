@@ -1,0 +1,182 @@
+import type {
+  ApprovalStatus,
+  IncidentSeverity,
+  IncidentStatus,
+  RecoveryActionType,
+  RiskLevel,
+  ServiceHealthStatus,
+  SimulationEnvironmentMode,
+  VerificationOutcome,
+} from '../types/nexus';
+
+export function formatTimestamp(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export function formatRelativeTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const diffSec = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+  if (diffSec < 60) return `${Math.max(0, diffSec)}s ago`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return `${Math.floor(diffHr / 24)}d ago`;
+}
+
+export function severityTextClass(severity: IncidentSeverity | RiskLevel): string {
+  switch (severity) {
+    case 'CRITICAL':
+      return 'text-rose-400';
+    case 'HIGH':
+      return 'text-amber-400';
+    case 'MEDIUM':
+      return 'text-cyan-400';
+    case 'LOW':
+      return 'text-slate-400';
+  }
+}
+
+export function severitySurfaceClass(severity: IncidentSeverity | RiskLevel): string {
+  switch (severity) {
+    case 'CRITICAL':
+      return 'bg-rose-500/10 text-rose-300 border-rose-500/30';
+    case 'HIGH':
+      return 'bg-amber-500/10 text-amber-300 border-amber-500/30';
+    case 'MEDIUM':
+      return 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30';
+    case 'LOW':
+      return 'bg-slate-500/10 text-slate-300 border-slate-500/30';
+  }
+}
+
+export function statusTextClass(status: IncidentStatus): string {
+  switch (status) {
+    case 'OPEN':
+      return 'text-rose-400';
+    case 'INVESTIGATING':
+      return 'text-cyan-400';
+    case 'AWAITING_APPROVAL':
+      return 'text-amber-400';
+    case 'RESOLVING':
+      return 'text-blue-400';
+    case 'RESOLVED':
+    case 'CLOSED':
+      return 'text-emerald-400';
+    case 'FAILED':
+      return 'text-red-400';
+  }
+}
+
+export function statusLabel(status: IncidentStatus): string {
+  switch (status) {
+    case 'AWAITING_APPROVAL':
+      return 'Awaiting Approval';
+    case 'INVESTIGATING':
+      return 'Investigating';
+    case 'RESOLVING':
+      return 'Resolving';
+    case 'RESOLVED':
+      return 'Resolved';
+    case 'CLOSED':
+      return 'Closed';
+    case 'FAILED':
+      return 'Failed';
+    case 'OPEN':
+      return 'Open';
+  }
+}
+
+export function approvalStatusTextClass(status: ApprovalStatus): string {
+  switch (status) {
+    case 'APPROVED':
+      return 'text-emerald-400';
+    case 'PENDING':
+      return 'text-amber-400';
+    case 'MORE_EVIDENCE_REQUESTED':
+      return 'text-cyan-400';
+    case 'REJECTED':
+    case 'EXPIRED':
+      return 'text-rose-400';
+  }
+}
+
+export function approvalStatusLabel(status: ApprovalStatus): string {
+  switch (status) {
+    case 'MORE_EVIDENCE_REQUESTED':
+      return 'More Evidence Requested';
+    case 'APPROVED':
+      return 'Approved';
+    case 'REJECTED':
+      return 'Rejected';
+    case 'EXPIRED':
+      return 'Expired';
+    case 'PENDING':
+      return 'Pending Approval';
+  }
+}
+
+export function serviceHealthTextClass(health: ServiceHealthStatus): string {
+  switch (health) {
+    case 'HEALTHY':
+      return 'text-emerald-400';
+    case 'DEGRADED':
+      return 'text-amber-400';
+    case 'UNHEALTHY':
+      return 'text-rose-400';
+  }
+}
+
+export function serviceHealthBorderClass(health: ServiceHealthStatus): string {
+  switch (health) {
+    case 'HEALTHY':
+      return 'border-emerald-500/30 bg-[#0B1220]';
+    case 'DEGRADED':
+      return 'border-amber-500/40 bg-[#0B1220]';
+    case 'UNHEALTHY':
+      return 'border-rose-500/50 bg-[#0B1220]';
+  }
+}
+
+export function environmentModeLabel(mode: SimulationEnvironmentMode): string {
+  switch (mode) {
+    case 'NORMAL':
+      return 'NORMAL BASELINE';
+    case 'INCIDENT':
+      return 'INCIDENT ACTIVE';
+    case 'RECOVERED':
+      return 'RECOVERED STATE';
+  }
+}
+
+export function actionTypeLabel(actionType: RecoveryActionType): string {
+  switch (actionType) {
+    case 'SIMULATED_RESTART':
+      return 'Simulated Service Restart';
+    case 'SIMULATED_WORKLOAD_THROTTLE':
+      return 'Simulated Workload Throttle';
+    case 'SIMULATED_CACHE_CLEAR':
+      return 'Simulated Cache Clear';
+    case 'SIMULATED_CONNECTION_RETRY':
+      return 'Simulated Connection Pool Recovery';
+    case 'SIMULATED_HEALTH_CHECK':
+      return 'Simulated Health Check';
+    case 'SIMULATED_AVAILABILITY_VERIFY':
+      return 'Simulated Availability Verify';
+    case 'SIMULATED_MONITOR_ONLY':
+      return 'Simulated Observation (No Restart)';
+  }
+}
+
+export function verificationOutcomeTextClass(outcome: VerificationOutcome | undefined, passed: boolean): string {
+  if (outcome === 'INCONCLUSIVE') return 'text-amber-400';
+  return outcome === 'VERIFIED' || (!outcome && passed) ? 'text-emerald-400' : 'text-rose-400';
+}

@@ -1,0 +1,6 @@
+{
+  "name": "NEXUS AI — Autonomous IT Incident Intelligence & Recovery",
+  "description": "Enterprise IT operations platform for incident investigation, diagnostic log intelligence, root-cause analysis, human-approved recovery planning, and verified execution.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
