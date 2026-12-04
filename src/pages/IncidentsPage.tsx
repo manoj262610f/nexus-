@@ -34,6 +34,12 @@ interface IncidentsPageProps {
   operatorName: string;
   selectedIncidentId: string | null;
   onSelectIncident: (id: string | null) => void;
+  severityFilter?: string;
+  onSeverityFilterChange?: (severity: string) => void;
+  categoryFilter?: string;
+  onCategoryFilterChange?: (category: string) => void;
+  statusFilter?: string;
+  onStatusFilterChange?: (status: string) => void;
   onNavigate: (tab: NavTab, incidentId?: string) => void;
   onToast: (type: 'success' | 'error' | 'info' | 'warning', title: string, detail?: string) => void;
   onDataChanged: () => void;
@@ -59,7 +65,13 @@ const STATUSES: IncidentStatus[] = [
   'CLOSED',
   'FAILED',
 ];
-const NEXUS_MART_SERVICES = [
+const KNOWN_SERVICES = [
+  'student-portal',
+  'order-api',
+  'kitchen-portal',
+  'firebase-database',
+  'notification-service',
+  'admin-portal',
   'checkout-web',
   'billing-worker-02',
   'orders-db',
@@ -72,6 +84,12 @@ export function IncidentsPage({
   operatorName,
   selectedIncidentId,
   onSelectIncident,
+  severityFilter: severityFilterProp,
+  onSeverityFilterChange,
+  categoryFilter: categoryFilterProp,
+  onCategoryFilterChange,
+  statusFilter: statusFilterProp,
+  onStatusFilterChange,
   onNavigate,
   onToast,
   onDataChanged,
@@ -79,12 +97,45 @@ export function IncidentsPage({
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-  const [severityFilter, setSeverityFilter] = useState('ALL');
-  const [categoryFilter, setCategoryFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [severityFilter, setSeverityFilter] = useState(severityFilterProp ?? 'ALL');
+  const [categoryFilter, setCategoryFilter] = useState(categoryFilterProp ?? 'ALL');
+  const [statusFilter, setStatusFilter] = useState(statusFilterProp ?? 'ALL');
   const [serviceFilter, setServiceFilter] = useState('ALL');
   const [sortBy, setSortBy] = useState<'createdAt' | 'severity' | 'status' | 'id'>('createdAt');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+
+  useEffect(() => {
+    if (severityFilterProp !== undefined) {
+      setSeverityFilter(severityFilterProp);
+    }
+  }, [severityFilterProp]);
+
+  useEffect(() => {
+    if (categoryFilterProp !== undefined) {
+      setCategoryFilter(categoryFilterProp);
+    }
+  }, [categoryFilterProp]);
+
+  useEffect(() => {
+    if (statusFilterProp !== undefined) {
+      setStatusFilter(statusFilterProp);
+    }
+  }, [statusFilterProp]);
+
+  const handleSeverityFilterUpdate = (nextSeverity: string) => {
+    setSeverityFilter(nextSeverity);
+    onSeverityFilterChange?.(nextSeverity);
+  };
+
+  const handleCategoryFilterUpdate = (nextCategory: string) => {
+    setCategoryFilter(nextCategory);
+    onCategoryFilterChange?.(nextCategory);
+  };
+
+  const handleStatusFilterUpdate = (nextStatus: string) => {
+    setStatusFilter(nextStatus);
+    onStatusFilterChange?.(nextStatus);
+  };
 
   const [bundle, setBundle] = useState<IncidentDetailBundle | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -100,9 +151,9 @@ export function IncidentsPage({
     description: '',
     category: 'APPLICATION' as IncidentCategory,
     severity: 'HIGH' as IncidentSeverity,
-    affectedApplication: 'NEXUS MART E-Commerce Platform',
-    affectedService: 'checkout-web',
-    environment: 'demo-staging',
+    affectedApplication: 'QBite – SVCE Smart Cafe',
+    affectedService: 'order-api',
+    environment: 'qbite-simulation',
     source: 'Custom Incident Builder',
     diagnosticLogs: '',
     logSourceName: 'custom-incident-capture.log',
@@ -208,9 +259,9 @@ export function IncidentsPage({
         description: '',
         category: 'APPLICATION',
         severity: 'HIGH',
-        affectedApplication: 'NEXUS MART E-Commerce Platform',
-        affectedService: 'checkout-web',
-        environment: 'demo-staging',
+        affectedApplication: 'QBite – SVCE Smart Cafe',
+        affectedService: 'order-api',
+        environment: 'qbite-simulation',
         source: 'Custom Incident Builder',
         diagnosticLogs: '',
         logSourceName: 'custom-incident-capture.log',
@@ -232,7 +283,7 @@ export function IncidentsPage({
   const openEditModal = () => {
     if (!bundle) return;
     const inc = bundle.incident;
-    setCustomServiceMode(!NEXUS_MART_SERVICES.includes(inc.affectedService));
+    setCustomServiceMode(!KNOWN_SERVICES.includes(inc.affectedService));
     setFormState((prev) => ({
       ...prev,
       title: inc.title,
@@ -324,7 +375,7 @@ export function IncidentsPage({
 
           <select
             value={severityFilter}
-            onChange={(e) => setSeverityFilter(e.target.value)}
+            onChange={(e) => handleSeverityFilterUpdate(e.target.value)}
             aria-label="Filter by severity"
             className="rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
           >
@@ -338,7 +389,7 @@ export function IncidentsPage({
 
           <select
             value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
+            onChange={(e) => handleCategoryFilterUpdate(e.target.value)}
             aria-label="Filter by category"
             className="rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
           >
@@ -357,7 +408,7 @@ export function IncidentsPage({
             className="rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
           >
             <option value="ALL">All Services</option>
-            {NEXUS_MART_SERVICES.map((svc) => (
+            {KNOWN_SERVICES.map((svc) => (
               <option key={svc} value={svc}>
                 {svc}
               </option>
@@ -366,7 +417,7 @@ export function IncidentsPage({
 
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => handleStatusFilterUpdate(e.target.value)}
             aria-label="Filter by status"
             className="rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
           >
@@ -377,6 +428,26 @@ export function IncidentsPage({
               </option>
             ))}
           </select>
+
+          {(search ||
+            severityFilter !== 'ALL' ||
+            categoryFilter !== 'ALL' ||
+            serviceFilter !== 'ALL' ||
+            statusFilter !== 'ALL') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch('');
+                handleSeverityFilterUpdate('ALL');
+                handleCategoryFilterUpdate('ALL');
+                setServiceFilter('ALL');
+                handleStatusFilterUpdate('ALL');
+              }}
+              className="px-2.5 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-xs text-cyan-300"
+            >
+              Clear Filters
+            </button>
+          )}
         </div>
 
         <button
@@ -704,7 +775,7 @@ export function IncidentsPage({
             <div className="flex items-center justify-between mb-4">
               <div>
                 <span className="text-[11px] font-mono text-cyan-400">
-                  {createOpen ? 'NEXUS MART · CUSTOM INCIDENT BUILDER' : `EDIT ${bundle?.incident.id}`}
+                  {createOpen ? 'QBITE · CUSTOM INCIDENT BUILDER' : `EDIT ${bundle?.incident.id}`}
                 </span>
                 <h3 className="text-base font-semibold text-white">
                   {createOpen ? 'Create Custom Synthetic Incident & Logs' : 'Update Incident Metadata'}
@@ -820,7 +891,7 @@ export function IncidentsPage({
                       onChange={(e) => setFormState({ ...formState, affectedService: e.target.value })}
                       className="w-full rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-slate-100"
                     >
-                      {NEXUS_MART_SERVICES.map((svc) => (
+                      {KNOWN_SERVICES.map((svc) => (
                         <option key={svc} value={svc}>
                           {svc}
                         </option>

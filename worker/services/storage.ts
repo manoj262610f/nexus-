@@ -1,13 +1,18 @@
 import type {
+  AITriageResult,
   ApprovalRecord,
   AuditLogRecord,
   DiagnosticLogRecord,
   ExecutionRecord,
+  ITTicket,
   Incident,
   IncidentDetailBundle,
   IncidentNote,
+  IntegrationStatusReport,
   InvestigationRecord,
+  QBiteIntegrationMode,
   RecoveryPlan,
+  RunbookRecord,
   SimulationEnvironmentMode,
   SystemEventRecord,
 } from '../../src/types/nexus';
@@ -17,10 +22,18 @@ export interface StorageAdapter {
   ensureInitialized(): Promise<void>;
   resetDemoData(actor: string): Promise<void>;
   resetScenario(incidentId: string, actor: string): Promise<{ ok: boolean; incident: Incident | null }>;
+  injectQBiteScenario(scenarioId: string, actor: string): Promise<{ ok: boolean; incident: Incident | null }>;
+  resetQBiteScenario(scenarioId: string, actor: string): Promise<{ ok: boolean; incident: Incident | null }>;
+  resetAllQBiteScenarios(actor: string): Promise<void>;
   checkConnectivity(): Promise<{ ok: boolean; detail: string }>;
 
   getEnvironmentMode(): Promise<SimulationEnvironmentMode>;
   setEnvironmentMode(mode: SimulationEnvironmentMode): Promise<SimulationEnvironmentMode>;
+
+  getIntegrationMode(): Promise<QBiteIntegrationMode>;
+  setIntegrationMode(mode: QBiteIntegrationMode): Promise<QBiteIntegrationMode>;
+  getLastIntegrationTest(): Promise<IntegrationStatusReport['lastTestResult']>;
+  setLastIntegrationTest(result: IntegrationStatusReport['lastTestResult']): Promise<void>;
 
   listIncidents(): Promise<Incident[]>;
   getIncident(id: string): Promise<Incident | null>;
@@ -47,7 +60,21 @@ export interface StorageAdapter {
   updateApproval(approvalId: string, patch: Partial<ApprovalRecord>): Promise<void>;
 
   listExecutions(incidentId?: string): Promise<ExecutionRecord[]>;
+  getExecution(executionId: string): Promise<ExecutionRecord | null>;
   addExecution(execution: ExecutionRecord): Promise<void>;
+  updateExecution(executionId: string, patch: Partial<ExecutionRecord>): Promise<void>;
+
+  listRunbooks(): Promise<RunbookRecord[]>;
+  getRunbook(id: string): Promise<RunbookRecord | null>;
+  saveRunbook(runbook: RunbookRecord): Promise<void>;
+
+  listTriageResults(incidentId?: string): Promise<AITriageResult[]>;
+  addTriageResult(triage: AITriageResult): Promise<void>;
+
+  listTickets(): Promise<ITTicket[]>;
+  getTicket(ticketId: string): Promise<ITTicket | null>;
+  getTicketByIncident(incidentId: string): Promise<ITTicket | null>;
+  upsertTicket(ticket: ITTicket): Promise<void>;
 
   listAuditLogs(incidentId?: string): Promise<AuditLogRecord[]>;
   addAuditLog(audit: AuditLogRecord): Promise<void>;

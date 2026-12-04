@@ -1,19 +1,26 @@
 import type {
+  AITriageResult,
   ApprovalRecord,
   AuditLogRecord,
   DiagnosticLogRecord,
   ExecutionRecord,
+  ITTicket,
   Incident,
   IncidentDetailBundle,
   IncidentNote,
+  IntegrationStatusReport,
   InvestigationRecord,
+  QBiteIntegrationMode,
   RecoveryPlan,
+  RunbookRecord,
   SimulationEnvironmentMode,
   SystemEventRecord,
 } from '../../src/types/nexus';
 import type { D1Database } from '../types/env';
-import { buildScenarioBaselineData, createDemoSeedBundle } from './seed';
+import { ensureCompleteInvestigationRecord } from './gemini';
+import { buildScenarioBaselineData, createDemoSeedBundle, QBITE_SCENARIOS } from './seed';
 import type { StorageAdapter } from './storage';
+import { createTicketForIncident } from './ticket-engine';
 
 function mapIncidentRow(row: Record<string, unknown>): Incident {
   let syntheticTelemetry: Incident['syntheticTelemetry'] = null;
@@ -68,7 +75,7 @@ function mapInvestigationRow(row: Record<string, unknown>): InvestigationRecord 
   const parsedReport = JSON.parse(String(row.report_json || '{}')) as InvestigationRecord['report'];
   const evidenceCompleteness =
     parsedReport?.evidenceSufficiency || (status === 'INSUFFICIENT_EVIDENCE' ? 'INSUFFICIENT' : 'PARTIAL');
-  return {
+  return ensureCompleteInvestigationRecord({
     id: String(row.id),
     incidentId,
     provider,
@@ -90,7 +97,7 @@ function mapInvestigationRow(row: Record<string, unknown>): InvestigationRecord 
       incidentId: parsedReport?.incidentId || incidentId,
     },
     createdAt: String(row.created_at),
-  };
+  });
 }
 
 function mapPlanRow(row: Record<string, unknown>): RecoveryPlan {
@@ -142,10 +149,14 @@ function mapExecutionRow(row: Record<string, unknown>): ExecutionRecord {
     recoveryPlanId: String(row.recovery_plan_id),
     approvalId: String(row.approval_id),
     actionType: row.action_type as ExecutionRecord['actionType'],
+    runbookId: row.runbook_id ? String(row.runbook_id) : null,
     simulated: true,
     status: row.status as ExecutionRecord['status'],
+    cancelled: Number(row.cancelled || 0) === 1,
+    rolledBack: Number(row.rolled_back || 0) === 1,
     startedAt: String(row.started_at),
     completedAt: String(row.completed_at),
+    stepResults: JSON.parse(String(row.step_results_json || '[]')),
     executionLogs: JSON.parse(String(row.execution_logs_json || '[]')),
     verification: JSON.parse(String(row.verification_json || '{}')),
   };
@@ -160,6 +171,74 @@ function mapAuditRow(row: Record<string, unknown>): AuditLogRecord {
     description: String(row.description),
     metadata: JSON.parse(String(row.metadata_json || '{}')),
     createdAt: String(row.created_at),
+  };
+}
+
+function mapRunbookRow(row: Record<string, unknown>): RunbookRecord {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    description: String(row.description),
+    category: row.category as RunbookRecord['category'],
+    targetServices: JSON.parse(String(row.target_services_json || '[]')),
+    triggerConditions: JSON.parse(String(row.trigger_conditions_json || '[]')),
+    preconditions: JSON.parse(String(row.preconditions_json || '[]')),
+    diagnosticSteps: JSON.parse(String(row.diagnostic_steps_json || '[]')),
+    recoveryActions: JSON.parse(String(row.recovery_actions_json || '[]')),
+    actionType: row.action_type as RunbookRecord['actionType'],
+    riskLevel: row.risk_level as RunbookRecord['riskLevel'],
+    approvalPolicy: String(row.approval_policy),
+    expectedResults: String(row.expected_results),
+    verificationCriteria: JSON.parse(String(row.verification_criteria_json || '[]')),
+    rollbackInstructions: String(row.rollback_instructions),
+    isCustom: Number(row.is_custom || 0) === 1,
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapTriageRow(row: Record<string, unknown>): AITriageResult {
+  return {
+    id: String(row.id),
+    incidentId: String(row.incident_id),
+    detectedIssue: String(row.detected_issue),
+    category: row.category as AITriageResult['category'],
+    severity: row.severity as AITriageResult['severity'],
+    priority: row.priority as AITriageResult['priority'],
+    affectedService: String(row.affected_service),
+    businessImpact: String(row.business_impact),
+    confidenceScore: Number(row.confidence_score),
+    evidenceSummary: String(row.evidence_summary),
+    recommendedNextAction: String(row.recommended_next_action),
+    recommendedRunbookId: row.recommended_runbook_id ? String(row.recommended_runbook_id) : null,
+    provider: row.provider as AITriageResult['provider'],
+    autoProcessed: Number(row.auto_processed || 0) === 1,
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapTicketRow(row: Record<string, unknown>): ITTicket {
+  return {
+    id: String(row.id),
+    incidentId: String(row.incident_id),
+    title: String(row.title),
+    description: String(row.description),
+    category: row.category as ITTicket['category'],
+    severity: row.severity as ITTicket['severity'],
+    priority: row.priority as ITTicket['priority'],
+    status: row.status as ITTicket['status'],
+    assignedTeam: String(row.assigned_team),
+    assignedOperator: String(row.assigned_operator),
+    affectedService: String(row.affected_service),
+    aiDiagnosis: row.ai_diagnosis ? String(row.ai_diagnosis) : null,
+    selectedRunbookId: row.selected_runbook_id ? String(row.selected_runbook_id) : null,
+    selectedRunbookName: row.selected_runbook_name ? String(row.selected_runbook_name) : null,
+    approvalStatus: row.approval_status as ITTicket['approvalStatus'],
+    executionStatus: row.execution_status as ITTicket['executionStatus'],
+    verificationResult: row.verification_result ? (String(row.verification_result) as ITTicket['verificationResult']) : null,
+    resolutionNotes: row.resolution_notes ? String(row.resolution_notes) : null,
+    activityHistory: JSON.parse(String(row.activity_history_json || '[]')),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
   };
 }
 
@@ -183,6 +262,7 @@ export class D1StorageAdapter implements StorageAdapter {
 
   private async seedIntoD1(): Promise<void> {
     const bundle = await createDemoSeedBundle();
+    for (const rb of bundle.runbooks) await this.saveRunbook(rb);
     for (const inc of bundle.incidents) await this.createIncident(inc);
     for (const note of bundle.notes) await this.addNote(note);
     for (const log of bundle.logs) await this.addLog(log);
@@ -190,6 +270,8 @@ export class D1StorageAdapter implements StorageAdapter {
     for (const plan of bundle.recoveryPlans) await this.addRecoveryPlan(plan);
     for (const apr of bundle.approvals) await this.addApproval(apr);
     for (const exe of bundle.executions) await this.addExecution(exe);
+    for (const tri of bundle.triageResults) await this.addTriageResult(tri);
+    for (const tkt of bundle.tickets) await this.upsertTicket(tkt);
     for (const aud of bundle.auditLogs) await this.addAuditLog(aud);
     for (const evt of bundle.systemEvents) await this.addSystemEvent(evt);
     await this.setEnvironmentMode(bundle.environmentMode);
@@ -197,6 +279,8 @@ export class D1StorageAdapter implements StorageAdapter {
 
   public async resetDemoData(actor: string): Promise<void> {
     await this.db.batch([
+      this.db.prepare('DELETE FROM tickets'),
+      this.db.prepare('DELETE FROM triage_results'),
       this.db.prepare('DELETE FROM execution_records'),
       this.db.prepare('DELETE FROM approvals'),
       this.db.prepare('DELETE FROM recovery_plans'),
@@ -225,6 +309,8 @@ export class D1StorageAdapter implements StorageAdapter {
     if (!baseline) return { ok: false, incident: null };
 
     await this.db.batch([
+      this.db.prepare('DELETE FROM tickets WHERE incident_id = ?').bind(incidentId),
+      this.db.prepare('DELETE FROM triage_results WHERE incident_id = ?').bind(incidentId),
       this.db.prepare('DELETE FROM execution_records WHERE incident_id = ?').bind(incidentId),
       this.db.prepare('DELETE FROM approvals WHERE incident_id = ?').bind(incidentId),
       this.db.prepare('DELETE FROM recovery_plans WHERE incident_id = ?').bind(incidentId),
@@ -241,6 +327,16 @@ export class D1StorageAdapter implements StorageAdapter {
     if (baseline.recoveryPlan) await this.addRecoveryPlan(baseline.recoveryPlan);
     if (baseline.approval) await this.addApproval(baseline.approval);
     if (baseline.execution) await this.addExecution(baseline.execution);
+    await this.upsertTicket(
+      createTicketForIncident({
+        incident: baseline.incident,
+        actor,
+        plan: baseline.recoveryPlan || null,
+        approval: baseline.approval || null,
+        execution: baseline.execution || null,
+        aiDiagnosis: baseline.investigation?.report?.primaryRootCause || null,
+      })
+    );
     await this.setEnvironmentMode('INCIDENT');
 
     await this.addAuditLog({
@@ -254,6 +350,81 @@ export class D1StorageAdapter implements StorageAdapter {
     });
 
     return { ok: true, incident: baseline.incident };
+  }
+
+  public async injectQBiteScenario(
+    scenarioId: string,
+    actor: string
+  ): Promise<{ ok: boolean; incident: Incident | null }> {
+    const baseline = await buildScenarioBaselineData(scenarioId, { forceOpenInjected: true });
+    if (!baseline) return { ok: false, incident: null };
+
+    await this.db.batch([
+      this.db.prepare('DELETE FROM tickets WHERE incident_id = ?').bind(scenarioId),
+      this.db.prepare('DELETE FROM triage_results WHERE incident_id = ?').bind(scenarioId),
+      this.db.prepare('DELETE FROM execution_records WHERE incident_id = ?').bind(scenarioId),
+      this.db.prepare('DELETE FROM approvals WHERE incident_id = ?').bind(scenarioId),
+      this.db.prepare('DELETE FROM recovery_plans WHERE incident_id = ?').bind(scenarioId),
+      this.db.prepare('DELETE FROM investigations WHERE incident_id = ?').bind(scenarioId),
+      this.db.prepare('DELETE FROM diagnostic_logs WHERE incident_id = ?').bind(scenarioId),
+      this.db.prepare('DELETE FROM incident_notes WHERE incident_id = ?').bind(scenarioId),
+      this.db.prepare('DELETE FROM incidents WHERE id = ?').bind(scenarioId),
+    ]);
+
+    await this.createIncident(baseline.incident);
+    await this.addLog(baseline.log);
+    await this.upsertTicket(createTicketForIncident({ incident: baseline.incident, actor }));
+    await this.setEnvironmentMode('INCIDENT');
+    await this.addAuditLog({
+      id: `AUD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+      incidentId: scenarioId,
+      eventType: 'QBITE_INCIDENT_INJECTED',
+      actor,
+      description: `Injected QBite incident ${scenarioId} (${baseline.incident.affectedService}) in D1.`,
+      metadata: { scenarioId },
+      createdAt: new Date().toISOString(),
+    });
+    return { ok: true, incident: baseline.incident };
+  }
+
+  public async resetQBiteScenario(
+    scenarioId: string,
+    actor: string
+  ): Promise<{ ok: boolean; incident: Incident | null }> {
+    const res = await this.resetScenario(scenarioId, actor);
+    if (!res.ok || !res.incident) return res;
+    const now = new Date().toISOString();
+    const cleared = await this.updateIncident(scenarioId, {
+      status: 'RESOLVED',
+      resolvedAt: now,
+    });
+    return { ok: true, incident: cleared };
+  }
+
+  public async resetAllQBiteScenarios(actor: string): Promise<void> {
+    for (const sc of QBITE_SCENARIOS) {
+      await this.resetQBiteScenario(sc.incidentId, actor);
+    }
+  }
+
+  private d1IntegrationMode: QBiteIntegrationMode = 'SIMULATION';
+  private d1LastTestResult: IntegrationStatusReport['lastTestResult'] = null;
+
+  public async getIntegrationMode(): Promise<QBiteIntegrationMode> {
+    return this.d1IntegrationMode;
+  }
+
+  public async setIntegrationMode(mode: QBiteIntegrationMode): Promise<QBiteIntegrationMode> {
+    this.d1IntegrationMode = mode;
+    return mode;
+  }
+
+  public async getLastIntegrationTest(): Promise<IntegrationStatusReport['lastTestResult']> {
+    return this.d1LastTestResult;
+  }
+
+  public async setLastIntegrationTest(result: IntegrationStatusReport['lastTestResult']): Promise<void> {
+    this.d1LastTestResult = result;
   }
 
   public async getEnvironmentMode(): Promise<SimulationEnvironmentMode> {
@@ -309,7 +480,7 @@ export class D1StorageAdapter implements StorageAdapter {
   public async getIncidentBundle(id: string): Promise<IncidentDetailBundle | null> {
     const incident = await this.getIncident(id);
     if (!incident) return null;
-    const [notesRes, logs, investigations, recoveryPlans, approvals, executions, auditLogs] = await Promise.all([
+    const [notesRes, logs, investigations, recoveryPlans, approvals, executions, auditLogs, ticket, triageList] = await Promise.all([
       this.db.prepare('SELECT * FROM incident_notes WHERE incident_id = ? ORDER BY created_at ASC').bind(id).all(),
       this.listLogs(id),
       this.listInvestigations(id),
@@ -317,6 +488,8 @@ export class D1StorageAdapter implements StorageAdapter {
       this.listApprovals(id),
       this.listExecutions(id),
       this.listAuditLogs(id),
+      this.getTicketByIncident(id),
+      this.listTriageResults(id),
     ]);
     const notes: IncidentNote[] = notesRes.results.map((r) => ({
       id: String(r.id),
@@ -334,6 +507,8 @@ export class D1StorageAdapter implements StorageAdapter {
       approvals,
       executions,
       auditLogs,
+      ticket,
+      latestTriage: triageList[0] || null,
     };
   }
 
@@ -573,11 +748,17 @@ export class D1StorageAdapter implements StorageAdapter {
     return res.results.map(mapExecutionRow);
   }
 
+  public async getExecution(executionId: string): Promise<ExecutionRecord | null> {
+    await this.ensureInitialized();
+    const row = await this.db.prepare('SELECT * FROM execution_records WHERE id = ?').bind(executionId).first();
+    return row ? mapExecutionRow(row) : null;
+  }
+
   public async addExecution(exe: ExecutionRecord): Promise<void> {
     await this.db
       .prepare(
-        `INSERT INTO execution_records (id, incident_id, recovery_plan_id, approval_id, action_type, simulated, status, started_at, completed_at, execution_logs_json, verification_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO execution_records (id, incident_id, recovery_plan_id, approval_id, action_type, runbook_id, simulated, status, cancelled, rolled_back, started_at, completed_at, step_results_json, execution_logs_json, verification_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         exe.id,
@@ -585,12 +766,158 @@ export class D1StorageAdapter implements StorageAdapter {
         exe.recoveryPlanId,
         exe.approvalId,
         exe.actionType,
+        exe.runbookId || null,
         1,
         exe.status,
+        exe.cancelled ? 1 : 0,
+        exe.rolledBack ? 1 : 0,
         exe.startedAt,
         exe.completedAt,
+        JSON.stringify(exe.stepResults || []),
         JSON.stringify(exe.executionLogs),
         JSON.stringify(exe.verification)
+      )
+      .run();
+  }
+
+  public async updateExecution(executionId: string, patch: Partial<ExecutionRecord>): Promise<void> {
+    const current = await this.getExecution(executionId);
+    if (!current) return;
+    const updated: ExecutionRecord = { ...current, ...patch };
+    await this.db
+      .prepare(
+        `UPDATE execution_records SET status = ?, cancelled = ?, rolled_back = ?, completed_at = ?, step_results_json = ?, execution_logs_json = ?, verification_json = ? WHERE id = ?`
+      )
+      .bind(
+        updated.status,
+        updated.cancelled ? 1 : 0,
+        updated.rolledBack ? 1 : 0,
+        updated.completedAt,
+        JSON.stringify(updated.stepResults || []),
+        JSON.stringify(updated.executionLogs),
+        JSON.stringify(updated.verification),
+        executionId
+      )
+      .run();
+  }
+
+  public async listRunbooks(): Promise<RunbookRecord[]> {
+    const res = await this.db.prepare('SELECT * FROM runbooks ORDER BY id ASC').all();
+    return res.results.map(mapRunbookRow);
+  }
+
+  public async getRunbook(id: string): Promise<RunbookRecord | null> {
+    const row = await this.db.prepare('SELECT * FROM runbooks WHERE id = ?').bind(id).first();
+    return row ? mapRunbookRow(row) : null;
+  }
+
+  public async saveRunbook(rb: RunbookRecord): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO runbooks (id, name, description, category, target_services_json, trigger_conditions_json, preconditions_json, diagnostic_steps_json, recovery_actions_json, action_type, risk_level, approval_policy, expected_results, verification_criteria_json, rollback_instructions, is_custom, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, category = excluded.category, target_services_json = excluded.target_services_json, trigger_conditions_json = excluded.trigger_conditions_json, preconditions_json = excluded.preconditions_json, diagnostic_steps_json = excluded.diagnostic_steps_json, recovery_actions_json = excluded.recovery_actions_json, action_type = excluded.action_type, risk_level = excluded.risk_level, approval_policy = excluded.approval_policy, expected_results = excluded.expected_results, verification_criteria_json = excluded.verification_criteria_json, rollback_instructions = excluded.rollback_instructions, is_custom = excluded.is_custom, updated_at = excluded.updated_at`
+      )
+      .bind(
+        rb.id,
+        rb.name,
+        rb.description,
+        rb.category,
+        JSON.stringify(rb.targetServices),
+        JSON.stringify(rb.triggerConditions),
+        JSON.stringify(rb.preconditions),
+        JSON.stringify(rb.diagnosticSteps),
+        JSON.stringify(rb.recoveryActions),
+        rb.actionType,
+        rb.riskLevel,
+        rb.approvalPolicy,
+        rb.expectedResults,
+        JSON.stringify(rb.verificationCriteria),
+        rb.rollbackInstructions,
+        rb.isCustom ? 1 : 0,
+        rb.updatedAt
+      )
+      .run();
+  }
+
+  public async listTriageResults(incidentId?: string): Promise<AITriageResult[]> {
+    const res = incidentId
+      ? await this.db.prepare('SELECT * FROM triage_results WHERE incident_id = ? ORDER BY created_at DESC').bind(incidentId).all()
+      : await this.db.prepare('SELECT * FROM triage_results ORDER BY created_at DESC').all();
+    return res.results.map(mapTriageRow);
+  }
+
+  public async addTriageResult(tri: AITriageResult): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO triage_results (id, incident_id, detected_issue, category, severity, priority, affected_service, business_impact, confidence_score, evidence_summary, recommended_next_action, recommended_runbook_id, provider, auto_processed, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        tri.id,
+        tri.incidentId,
+        tri.detectedIssue,
+        tri.category,
+        tri.severity,
+        tri.priority,
+        tri.affectedService,
+        tri.businessImpact,
+        tri.confidenceScore,
+        tri.evidenceSummary,
+        tri.recommendedNextAction,
+        tri.recommendedRunbookId,
+        tri.provider,
+        tri.autoProcessed ? 1 : 0,
+        tri.createdAt
+      )
+      .run();
+  }
+
+  public async listTickets(): Promise<ITTicket[]> {
+    await this.ensureInitialized();
+    const res = await this.db.prepare('SELECT * FROM tickets ORDER BY updated_at DESC').all();
+    return res.results.map(mapTicketRow);
+  }
+
+  public async getTicket(ticketId: string): Promise<ITTicket | null> {
+    const row = await this.db.prepare('SELECT * FROM tickets WHERE id = ?').bind(ticketId).first();
+    return row ? mapTicketRow(row) : null;
+  }
+
+  public async getTicketByIncident(incidentId: string): Promise<ITTicket | null> {
+    const row = await this.db.prepare('SELECT * FROM tickets WHERE incident_id = ?').bind(incidentId).first();
+    return row ? mapTicketRow(row) : null;
+  }
+
+  public async upsertTicket(tkt: ITTicket): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO tickets (id, incident_id, title, description, category, severity, priority, status, assigned_team, assigned_operator, affected_service, ai_diagnosis, selected_runbook_id, selected_runbook_name, approval_status, execution_status, verification_result, resolution_notes, activity_history_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(incident_id) DO UPDATE SET title = excluded.title, description = excluded.description, category = excluded.category, severity = excluded.severity, priority = excluded.priority, status = excluded.status, assigned_team = excluded.assigned_team, assigned_operator = excluded.assigned_operator, affected_service = excluded.affected_service, ai_diagnosis = excluded.ai_diagnosis, selected_runbook_id = excluded.selected_runbook_id, selected_runbook_name = excluded.selected_runbook_name, approval_status = excluded.approval_status, execution_status = excluded.execution_status, verification_result = excluded.verification_result, resolution_notes = excluded.resolution_notes, activity_history_json = excluded.activity_history_json, updated_at = excluded.updated_at`
+      )
+      .bind(
+        tkt.id,
+        tkt.incidentId,
+        tkt.title,
+        tkt.description,
+        tkt.category,
+        tkt.severity,
+        tkt.priority,
+        tkt.status,
+        tkt.assignedTeam,
+        tkt.assignedOperator,
+        tkt.affectedService,
+        tkt.aiDiagnosis,
+        tkt.selectedRunbookId,
+        tkt.selectedRunbookName,
+        tkt.approvalStatus,
+        tkt.executionStatus,
+        tkt.verificationResult,
+        tkt.resolutionNotes,
+        JSON.stringify(tkt.activityHistory),
+        tkt.createdAt,
+        tkt.updatedAt
       )
       .run();
   }

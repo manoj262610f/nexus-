@@ -21,4 +21,6 @@ export interface WorkerEnv {
   GEMINI_MODEL?: string;
   ENVIRONMENT?: string;
   STORAGE_MODE?: string;
+  QBITE_API_BASE_URL?: string;
+  QBITE_FIREBASE_PROJECT_ID?: string;
 }

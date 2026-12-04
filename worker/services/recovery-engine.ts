@@ -1,11 +1,13 @@
 import type {
   ApprovalRecord,
   ExecutionRecord,
+  ExecutionStepState,
   Incident,
   InvestigationRecord,
   RecoveryActionType,
   RecoveryPlan,
   RiskLevel,
+  RunbookRecord,
   VerificationOutcome,
   VerificationResult,
 } from '../../src/types/nexus';
@@ -41,7 +43,7 @@ const ACTION_BLUEPRINTS: Record<RecoveryActionType, ActionBlueprint> = {
     ],
     steps: [
       { order: 1, title: 'Capture Pre-Recovery Baseline', detail: 'Record current simulated HTTP 503 health status and active error signatures.' },
-      { order: 2, title: 'Drain Active Requests', detail: 'Safely drain in-flight simulated storefront connections.' },
+      { order: 2, title: 'Drain Active Requests', detail: 'Safely drain in-flight simulated portal connections.' },
       { order: 3, title: 'Execute Simulated Rolling Restart', detail: 'Recycle target simulated application workers in controlled sequence.' },
       { order: 4, title: 'Verify Health Endpoint', detail: 'Hand off to Independent Verification Engine for HTTP 200 check.' },
     ],
@@ -51,56 +53,120 @@ const ACTION_BLUEPRINTS: Record<RecoveryActionType, ActionBlueprint> = {
     actionName: 'Simulated Workload Throttling & Concurrency Cap',
     actionDescription:
       'Apply controlled simulated concurrency limits and batch throttling on the worker tier to relieve sustained >95% CPU pressure without terminating active jobs.',
-    expectedResult: 'Simulated CPU utilization drops into healthy range (<70%) and billing latency normalizes.',
+    expectedResult: 'Simulated CPU utilization drops into healthy range (<70%) and processing latency normalizes.',
     riskLevel: 'LOW',
     requiredPermissions: 'SRE_OPERATOR_SIMULATED_REMEDIATION',
     preChecks: [
-      'Confirm sustained high CPU (>95%) and nominal memory utilization (62%) in logs',
-      'Capture batch queue depth snapshot before throttling',
+      'Confirm sustained high CPU (>95%) and nominal memory utilization in logs',
+      'Capture job queue depth snapshot before throttling',
     ],
     postChecks: [
       'Confirm simulated CPU utilization stabilizes below 70%',
-      'Verify billing job processing latency returns to baseline',
+      'Verify job processing latency returns to baseline',
     ],
     steps: [
       { order: 1, title: 'Snapshot CPU & Queue Metrics', detail: 'Record simulated 96% CPU utilization and delayed job backlog.' },
       { order: 2, title: 'Apply Simulated Concurrency Throttle', detail: 'Reduce simulated parallel batch workers from 16 to 6 threads.' },
-      { order: 3, title: 'Re-Measure Worker Latency', detail: 'Confirm CPU pressure drops and billing jobs advance smoothly.' },
+      { order: 3, title: 'Re-Measure Worker Latency', detail: 'Confirm CPU pressure drops and queued jobs advance smoothly.' },
     ],
     rollbackRecommendation: 'Restore default worker thread count once backlog clears and process profiler is reviewed.',
   },
   SIMULATED_CACHE_CLEAR: {
     actionName: 'Simulated Cache Clearing & Memory Relief',
     actionDescription:
-      'Safely flush stale in-memory application caches and transient worker buffers in the simulated runtime.',
-    expectedResult: 'Simulated memory & CPU pressure normalize and cache hit ratio stabilizes.',
+      'Safely flush stale in-memory application caches and transient edge buffers in the simulated runtime.',
+    expectedResult: 'Simulated cache consistency & response latency normalize cleanly.',
     riskLevel: 'LOW',
     requiredPermissions: 'SRE_OPERATOR_SIMULATED_REMEDIATION',
     preChecks: ['Verify origin datastore is healthy to handle temporary cache rebuild traffic'],
-    postChecks: ['Confirm simulated CPU utilization drops below 70% and /healthz returns HTTP 200 OK'],
+    postChecks: ['Confirm simulated response latency stabilizes and /healthz returns HTTP 200 OK'],
     steps: [
-      { order: 1, title: 'Snapshot Cache & CPU Metrics', detail: 'Record simulated memory utilization and cache key saturation.' },
+      { order: 1, title: 'Snapshot Cache Metrics', detail: 'Record simulated cache hit ratio and memory utilization.' },
       { order: 2, title: 'Flush Transient Simulated Cache', detail: 'Evict stale cache entries in controlled simulated batches.' },
-      { order: 3, title: 'Verify Worker Latency & Health', detail: 'Check simulated service response latency and HTTP 200 status.' },
+      { order: 3, title: 'Verify Latency & Health', detail: 'Check simulated service response latency and HTTP 200 status.' },
     ],
     rollbackRecommendation: 'Warm critical cache keys from baseline snapshot if origin latency rises.',
   },
   SIMULATED_CONNECTION_RETRY: {
-    actionName: 'Simulated Connection Pool Reset & Retry with Backoff',
+    actionName: 'Simulated Connection Pool Reset & Write Queue Recovery',
     actionDescription:
-      'Flush stale connection pool leases or initiate controlled simulated connection retries with exponential backoff to restore connectivity.',
-    expectedResult: 'Simulated pool leases or upstream TLS handshake recover cleanly and service returns HTTP 200 OK.',
+      'Flush stale connection pool leases or write-queue locks and initiate controlled simulated connection retries with exponential backoff.',
+    expectedResult: 'Simulated database writes or upstream handshakes recover cleanly and service returns HTTP 200 OK.',
     riskLevel: 'MEDIUM',
     requiredPermissions: 'SRE_OPERATOR_SIMULATED_REMEDIATION',
     preChecks: ['Confirm no maintenance lock or firewall change is blocking the target endpoint'],
-    postChecks: ['Confirm simulated connection acquisition or TLS handshake succeeds cleanly'],
+    postChecks: ['Confirm simulated read/write or connection acquisition succeeds with HTTP 200'],
     steps: [
-      { order: 1, title: 'Inspect Active Connection State', detail: 'Measure saturated pool leases or failed TLS handshake attempts.' },
-      { order: 2, title: 'Drain Timed-Out Handles', detail: 'Close timed-out simulated socket handles safely.' },
+      { order: 1, title: 'Inspect Active Connection & Queue State', detail: 'Measure saturated pool leases or write lock queue backlog.' },
+      { order: 2, title: 'Drain Timed-Out Handles', detail: 'Close timed-out simulated client handles safely.' },
       { order: 3, title: 'Execute Simulated Retry with Backoff', detail: 'Re-establish verified connections using exponential backoff.' },
       { order: 4, title: 'Verify Service Connectivity', detail: 'Pass control to Independent Verification Engine.' },
     ],
-    rollbackRecommendation: 'Revert connection pool settings and escalate to network/database owner if retries fail.',
+    rollbackRecommendation: 'Revert connection pool settings and escalate to database/network owner if retries fail.',
+  },
+  SIMULATED_KITCHEN_RESYNC: {
+    actionName: 'Simulated Kitchen Order Queue Resynchronization',
+    actionDescription:
+      'Reconcile committed student orders in simulated firebase-database against the kitchen-portal stream consumer and replay unacknowledged tickets safely.',
+    expectedResult: 'All committed student orders appear in kitchen-portal with zero queue cursor lag.',
+    riskLevel: 'LOW',
+    requiredPermissions: 'SRE_OPERATOR_SIMULATED_REMEDIATION',
+    preChecks: ['Confirm orders are durably persisted in simulated firebase-database', 'Snapshot stalled kitchen cursor offset (#4092)'],
+    postChecks: ['Confirm order count parity between firebase-database and kitchen-portal', 'Verify kitchen stream heartbeat HEALTHY'],
+    steps: [
+      { order: 1, title: 'Snapshot Committed Orders', detail: 'Fetch uncommitted kitchen queue delta from simulated firebase-database.' },
+      { order: 2, title: 'Reset Consumer Stream Cursor', detail: 'Rebind simulated kitchen-portal stream listener cleanly.' },
+      { order: 3, title: 'Replay Missing Kitchen Tickets', detail: 'Synchronize 14 queued student orders into kitchen display without duplicates.' },
+    ],
+    rollbackRecommendation: 'Pause stream replay cursor if duplicate ticket IDs are observed.',
+  },
+  SIMULATED_MENU_SYNC_REFRESH: {
+    actionName: 'Simulated Menu Synchronization & Cache Refresh',
+    actionDescription:
+      'Re-emit admin-portal availability events and purge stale menu revision cache on student-portal so sold-out items sync immediately.',
+    expectedResult: 'student-portal menu version matches admin-portal & firebase-database with zero sold-out checkout errors.',
+    riskLevel: 'LOW',
+    requiredPermissions: 'SRE_OPERATOR_SIMULATED_REMEDIATION',
+    preChecks: ['Verify authoritative catalog revision in simulated firebase-database'],
+    postChecks: ['Confirm student-portal menu hash matches authoritative admin catalog', 'Verify zero HTTP 409 rejections'],
+    steps: [
+      { order: 1, title: 'Verify Authoritative Menu Snapshot', detail: 'Read current catalog availability flags from simulated firebase-database.' },
+      { order: 2, title: 'Invalidate Stale Student Portal Cache', detail: 'Evict stale v414 menu cache inside simulated student-portal edge.' },
+      { order: 3, title: 'Confirm Availability Parity', detail: 'Verify sold-out items display accurately across portals.' },
+    ],
+    rollbackRecommendation: 'Rehydrate prior valid menu snapshot if schema validation fails.',
+  },
+  SIMULATED_NOTIFICATION_RETRY: {
+    actionName: 'Simulated Notification Retry & Dead-Letter Replay',
+    actionDescription:
+      'Refresh simulated push gateway session and replay dead-lettered student order confirmation and ready notifications.',
+    expectedResult: 'Dead-letter notification backlog drains to zero and delivery rate returns above 99%.',
+    riskLevel: 'LOW',
+    requiredPermissions: 'SRE_OPERATOR_SIMULATED_REMEDIATION',
+    preChecks: ['Confirm core order & kitchen status records remain intact in firebase-database'],
+    postChecks: ['Confirm DLQ depth = 0', 'Verify synthetic notification probe delivers with HTTP 200'],
+    steps: [
+      { order: 1, title: 'Inspect Dead-Letter Queue', detail: 'Snapshot 31 undelivered student notification events.' },
+      { order: 2, title: 'Refresh Gateway Token & Rate Window', detail: 'Reset simulated push dispatch client cleanly.' },
+      { order: 3, title: 'Replay Queued Notifications', detail: 'Deliver buffered confirmation and order-ready alerts cleanly.' },
+    ],
+    rollbackRecommendation: 'Pause replay worker and switch to in-app banner fallback if provider throttle recurs.',
+  },
+  SIMULATED_LATENCY_MITIGATION: {
+    actionName: 'Simulated API Latency Mitigation & Cache Warmup',
+    actionDescription:
+      'Pre-warm student-portal menu catalog cache and enable async payload compression/throttling on order-api GET /menu.',
+    expectedResult: 'Simulated menu load p95 latency drops from ~3890ms into healthy <250ms range.',
+    riskLevel: 'LOW',
+    requiredPermissions: 'SRE_OPERATOR_SIMULATED_REMEDIATION',
+    preChecks: ['Verify firebase-database read health is nominal before cache warmup'],
+    postChecks: ['Confirm student-portal p95 response time drops below 250ms with HTTP 200 OK'],
+    steps: [
+      { order: 1, title: 'Capture Baseline p95 Latency', detail: 'Record 3890ms student-portal menu hydration latency.' },
+      { order: 2, title: 'Warm Edge Menu Cache', detail: 'Populate pre-serialized campus cafeteria menu into simulated edge cache.' },
+      { order: 3, title: 'Verify End-to-End Load Speed', detail: 'Confirm GET /menu latency drops under 250ms.' },
+    ],
+    rollbackRecommendation: 'Bypass edge cache and revert rate settings if stale data appears.',
   },
   SIMULATED_HEALTH_CHECK: {
     actionName: 'Simulated Service Health Check',
@@ -169,8 +235,21 @@ export function getRankedRecoveryOptions(
   const recFromReport = investigation?.report?.recommendedRecoveryActions || [];
   let orderedTypes: RecoveryActionType[] = [];
 
-  if (incident.id === 'INC-1005' || /false[- ]positive/i.test(incident.title)) {
+  const isFalsePositive =
+    incident.id === 'INC-1005' || incident.id === 'INC-QB006' || /false[- ]positive/i.test(incident.title);
+
+  if (isFalsePositive) {
     orderedTypes = ['SIMULATED_MONITOR_ONLY', 'SIMULATED_AVAILABILITY_VERIFY', 'SIMULATED_HEALTH_CHECK'];
+  } else if (incident.id === 'INC-QB001' || incident.affectedService === 'firebase-database') {
+    orderedTypes = ['SIMULATED_CONNECTION_RETRY', 'SIMULATED_HEALTH_CHECK', 'SIMULATED_WORKLOAD_THROTTLE'];
+  } else if (incident.id === 'INC-QB002' || incident.affectedService === 'kitchen-portal') {
+    orderedTypes = ['SIMULATED_KITCHEN_RESYNC', 'SIMULATED_CONNECTION_RETRY', 'SIMULATED_HEALTH_CHECK'];
+  } else if (incident.id === 'INC-QB003' || incident.affectedService === 'student-portal') {
+    orderedTypes = ['SIMULATED_LATENCY_MITIGATION', 'SIMULATED_CACHE_CLEAR', 'SIMULATED_HEALTH_CHECK'];
+  } else if (incident.id === 'INC-QB004' || incident.affectedService === 'admin-portal') {
+    orderedTypes = ['SIMULATED_MENU_SYNC_REFRESH', 'SIMULATED_CACHE_CLEAR', 'SIMULATED_HEALTH_CHECK'];
+  } else if (incident.id === 'INC-QB005' || incident.affectedService === 'notification-service') {
+    orderedTypes = ['SIMULATED_NOTIFICATION_RETRY', 'SIMULATED_CONNECTION_RETRY', 'SIMULATED_HEALTH_CHECK'];
   } else if (incident.id === 'INC-1002' || incident.category === 'SERVER') {
     orderedTypes = ['SIMULATED_WORKLOAD_THROTTLE', 'SIMULATED_HEALTH_CHECK', 'SIMULATED_RESTART'];
   } else if (incident.id === 'INC-1003' || incident.category === 'DATABASE') {
@@ -183,10 +262,9 @@ export function getRankedRecoveryOptions(
     orderedTypes = ['SIMULATED_HEALTH_CHECK', 'SIMULATED_CONNECTION_RETRY', 'SIMULATED_RESTART'];
   }
 
-  // Merge any unique recommendations from Gemini/Demo report first while keeping scenario safety (never restart INC-1005)
   const reportTypes = recFromReport
     .map((r) => r.actionType)
-    .filter((t) => !(incident.id === 'INC-1005' && t === 'SIMULATED_RESTART'));
+    .filter((t) => !(isFalsePositive && t === 'SIMULATED_RESTART'));
   const combined = Array.from(new Set([...reportTypes, ...orderedTypes])).filter(
     (t) => Boolean(ACTION_BLUEPRINTS[t])
   );
@@ -215,16 +293,19 @@ export async function generateRecoveryPlan(params: {
   incident: Incident;
   investigation: InvestigationRecord | null;
   preferredActionType?: RecoveryActionType;
+  runbook?: RunbookRecord | null;
 }): Promise<RecoveryPlan> {
-  const { incident, investigation, preferredActionType } = params;
+  const { incident, investigation, preferredActionType, runbook } = params;
 
   const ranked = getRankedRecoveryOptions(incident, investigation);
-  const chosenType: RecoveryActionType = preferredActionType || ranked[0]?.actionType || 'SIMULATED_HEALTH_CHECK';
+  const chosenType: RecoveryActionType =
+    runbook?.actionType || preferredActionType || ranked[0]?.actionType || 'SIMULATED_HEALTH_CHECK';
 
   const blueprint = ACTION_BLUEPRINTS[chosenType];
-  const recommendedReason =
-    ranked.find((r) => r.actionType === chosenType)?.suitabilityReason ||
-    `Selected based on ${incident.category} incident profile (${incident.severity}) for ${incident.affectedService}.`;
+  const recommendedReason = runbook
+    ? `Selected Runbook ${runbook.id} (${runbook.name}) from Runbook Library for ${incident.affectedService}.`
+    : ranked.find((r) => r.actionType === chosenType)?.suitabilityReason ||
+      `Selected based on ${incident.category} incident profile (${incident.severity}) for ${incident.affectedService}.`;
 
   const id = `PLAN-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
   const now = new Date().toISOString();
@@ -234,17 +315,19 @@ export async function generateRecoveryPlan(params: {
     incidentId: incident.id,
     investigationId: investigation?.id ?? null,
     actionType: chosenType,
-    actionName: blueprint.actionName,
-    actionDescription: blueprint.actionDescription,
-    expectedResult: blueprint.expectedResult,
+    actionName: runbook ? `${runbook.id}: ${runbook.name}` : blueprint.actionName,
+    actionDescription: runbook?.description || blueprint.actionDescription,
+    expectedResult: runbook?.expectedResults || blueprint.expectedResult,
     rationale: recommendedReason,
-    riskLevel: blueprint.riskLevel,
+    riskLevel: runbook?.riskLevel || blueprint.riskLevel,
     requiredPermissions: blueprint.requiredPermissions,
-    preChecks: blueprint.preChecks,
-    postChecks: blueprint.postChecks,
-    steps: blueprint.steps,
-    rollbackRecommendation: blueprint.rollbackRecommendation,
+    preChecks: runbook?.preconditions?.length ? runbook.preconditions : blueprint.preChecks,
+    postChecks: runbook?.verificationCriteria?.length ? runbook.verificationCriteria : blueprint.postChecks,
+    steps: runbook?.recoveryActions?.length ? runbook.recoveryActions : blueprint.steps,
+    rollbackRecommendation: runbook?.rollbackInstructions || blueprint.rollbackRecommendation,
     approvalRequired: true,
+    runbookId: runbook?.id ?? null,
+    runbookName: runbook?.name ?? null,
     status: 'PENDING_APPROVAL' as const,
     createdAt: now,
     updatedAt: now,
@@ -350,29 +433,91 @@ export function executeSimulatedRecoveryAndVerify(params: {
   const startedAt = new Date().toISOString();
   const stepTime = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
 
-  // Determine scenario-accurate Before State
-  let beforeHttpCode = 500;
-  let beforeState = `Simulated probe on ${incident.affectedService} returned HTTP 500 (${incident.severity} anomaly).`;
+  let beforeHttpCode = incident.syntheticTelemetry?.httpCode ?? 500;
+  let beforeResponseTimeMs = incident.syntheticTelemetry?.responseTimeMs ?? 1200;
+  let beforeErrorRate = incident.syntheticTelemetry?.errorRatePercent ?? 25.0;
+  let afterResponseTimeMs = 38;
+  let afterErrorRate = 0.1;
+
+  let beforeState = `Simulated probe on ${incident.affectedService} returned HTTP ${beforeHttpCode} (${incident.severity} anomaly).`;
   let healthyAfterState = `Simulated health check on ${incident.affectedService} returned HTTP 200 OK (HEALTHY).`;
 
-  if (incident.id === 'INC-1001' || incident.affectedService === 'checkout-web') {
+  if (incident.id === 'INC-QB001' || incident.affectedService === 'firebase-database') {
     beforeHttpCode = 503;
+    beforeResponseTimeMs = 3420;
+    beforeErrorRate = 42.5;
+    afterResponseTimeMs = 24;
+    afterErrorRate = 0.1;
+    beforeState = `firebase-database: HTTP 503 · UNHEALTHY · 48 pending order writes stalled`;
+    healthyAfterState = `firebase-database: HTTP 200 · HEALTHY · Student order write probe committed (24ms)`;
+  } else if (incident.id === 'INC-QB002' || incident.affectedService === 'kitchen-portal') {
+    beforeHttpCode = 200;
+    beforeResponseTimeMs = 1850;
+    beforeErrorRate = 18.4;
+    afterResponseTimeMs = 46;
+    afterErrorRate = 0.1;
+    beforeState = `kitchen-portal: Stream stalled at cursor #4092 · 14 orders missing from kitchen display`;
+    healthyAfterState = `kitchen-portal: Stream synchronized · 0 pending lag · Incoming student orders live (46ms)`;
+  } else if (incident.id === 'INC-QB003' || incident.affectedService === 'student-portal') {
+    beforeHttpCode = 200;
+    beforeResponseTimeMs = 3890;
+    beforeErrorRate = 4.2;
+    afterResponseTimeMs = 42;
+    afterErrorRate = 0.1;
+    beforeState = `student-portal: Menu fetch p95 latency 3890ms · DEGRADED · Cold edge cache`;
+    healthyAfterState = `student-portal: HTTP 200 · HEALTHY · Menu load p95 latency 42ms`;
+  } else if (incident.id === 'INC-QB004' || incident.affectedService === 'admin-portal') {
+    beforeHttpCode = 409;
+    beforeResponseTimeMs = 640;
+    beforeErrorRate = 14.8;
+    afterResponseTimeMs = 39;
+    afterErrorRate = 0.0;
+    beforeState = `admin-portal <-> student-portal: Menu revision skew v414 vs v418 · Sold-out errors`;
+    healthyAfterState = `admin-portal <-> student-portal: Menu catalog synchronized at v418 · 0 mismatch`;
+  } else if (incident.id === 'INC-QB005' || incident.affectedService === 'notification-service') {
+    beforeHttpCode = 502;
+    beforeResponseTimeMs = 2150;
+    beforeErrorRate = 46.0;
+    afterResponseTimeMs = 52;
+    afterErrorRate = 0.2;
+    beforeState = `notification-service: HTTP 502 · 31 alerts stuck in DLQ · 46% failure rate`;
+    healthyAfterState = `notification-service: HTTP 200 · HEALTHY · DLQ drained & ready alerts delivering (0.2% error)`;
+  } else if (incident.id === 'INC-QB006') {
+    beforeHttpCode = 200;
+    beforeResponseTimeMs = 24;
+    beforeErrorRate = 0.1;
+    afterResponseTimeMs = 24;
+    afterErrorRate = 0.1;
+    beforeState = `order-api: Single transient canary timeout followed by HTTP 200 OK checks`;
+    healthyAfterState = `order-api: HTTP 200 · HEALTHY · Confirmed stable without unnecessary restart`;
+  } else if (incident.id === 'INC-1001' || incident.affectedService === 'checkout-web') {
+    beforeHttpCode = 503;
+    beforeResponseTimeMs = 3040;
+    beforeErrorRate = 38.0;
     beforeState = `checkout-web: HTTP 503 · UNHEALTHY · Request timeouts observed`;
     healthyAfterState = `checkout-web: HTTP 200 · HEALTHY · Readiness checks passing (21ms)`;
   } else if (incident.id === 'INC-1002' || incident.affectedService === 'billing-worker-02') {
     beforeHttpCode = 200;
+    beforeResponseTimeMs = 890;
+    beforeErrorRate = 6.5;
     beforeState = `billing-worker-02: CPU 96% · DEGRADED · Billing job latency elevated`;
     healthyAfterState = `billing-worker-02: CPU 42% · HEALTHY · Billing processing latency nominal`;
   } else if (incident.id === 'INC-1003' || incident.affectedService === 'orders-db') {
     beforeHttpCode = 503;
+    beforeResponseTimeMs = 4800;
+    beforeErrorRate = 41.0;
     beforeState = `orders-db: Connection pool EXHAUSTED (100/100 leases) · DEGRADED`;
     healthyAfterState = `orders-db: Connection pool 24/100 leases · HEALTHY · Queries passing`;
   } else if (incident.id === 'INC-1004' || incident.affectedService === 'payment-gateway-egress') {
     beforeHttpCode = 504;
+    beforeResponseTimeMs = 5000;
+    beforeErrorRate = 29.0;
     beforeState = `payment-gateway-egress: TLS handshake timeout to settlement-gw.internal · DEGRADED`;
     healthyAfterState = `payment-gateway-egress: TLS 1.3 handshake OK · HEALTHY · Payment routing nominal`;
   } else if (incident.id === 'INC-1005' || incident.affectedService === 'canary-monitor') {
     beforeHttpCode = 200;
+    beforeResponseTimeMs = 18;
+    beforeErrorRate = 0.1;
     beforeState = `canary-monitor: Single transient timeout followed by HTTP 200 OK checks`;
     healthyAfterState = `canary-monitor: HTTP 200 · HEALTHY · Confirmed stable without unnecessary restart`;
   }
@@ -389,6 +534,9 @@ export function executeSimulatedRecoveryAndVerify(params: {
 
   const verificationPassed = verificationOutcome === 'VERIFIED';
   const afterHttpCode = verificationPassed ? 200 : beforeHttpCode;
+  const finalAfterResponseTimeMs = verificationPassed ? afterResponseTimeMs : beforeResponseTimeMs;
+  const finalAfterErrorRate = verificationPassed ? afterErrorRate : beforeErrorRate;
+
   const afterState =
     verificationOutcome === 'VERIFIED'
       ? healthyAfterState
@@ -414,7 +562,7 @@ export function executeSimulatedRecoveryAndVerify(params: {
     {
       timestamp: stepTime(200),
       stage: 'ENV_INITIALIZED',
-      message: `[SIMULATED] Demo recovery environment initialized for ${incident.affectedService} (${beforeState}).`,
+      message: `[SIMULATED] Simulation sandbox initialized for ${incident.affectedService} (${beforeState}).`,
       level: 'INFO',
     },
     ...plan.steps.map((s, idx) => ({
@@ -426,7 +574,7 @@ export function executeSimulatedRecoveryAndVerify(params: {
     {
       timestamp: stepTime(900),
       stage: 'AWAITING_VERIFICATION',
-      message: `[SIMULATED] Simulated action executed; handing off to Independent Verification Engine.`,
+      message: `[SIMULATED] Simulated action executed strictly inside synthetic environment (real QBite unaffected); invoking Independent Verification Engine.`,
       level: 'INFO',
     },
     {
@@ -451,6 +599,10 @@ export function executeSimulatedRecoveryAndVerify(params: {
     afterState,
     beforeHttpCode,
     afterHttpCode,
+    beforeResponseTimeMs,
+    afterResponseTimeMs: finalAfterResponseTimeMs,
+    beforeErrorRate,
+    afterErrorRate: finalAfterErrorRate,
     passed: verificationPassed,
     outcome: verificationOutcome,
     summary:
@@ -462,16 +614,36 @@ export function executeSimulatedRecoveryAndVerify(params: {
     verifiedAt: completedAt,
   };
 
+  const stepResults: ExecutionStepState[] = plan.steps.map((s, idx) => {
+    const isLast = idx === plan.steps.length - 1;
+    const stepFailed = !verificationPassed && isLast;
+    const stepStarted = stepTime(300 + idx * 140);
+    const stepDone = stepTime(410 + idx * 140);
+    return {
+      order: s.order,
+      title: s.title,
+      detail: s.detail,
+      status: stepFailed ? 'FAILED' : 'COMPLETED',
+      resultSummary: stepFailed
+        ? `Verification step failed: ${afterState}`
+        : `Simulated step ${s.order} completed cleanly against ${incident.affectedService}.`,
+      startedAt: stepStarted,
+      completedAt: stepDone,
+    };
+  });
+
   const execution: ExecutionRecord = {
     id: `EXE-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
     incidentId: incident.id,
     recoveryPlanId: plan.id,
     approvalId: approval.id,
     actionType: plan.actionType,
+    runbookId: plan.runbookId ?? null,
     simulated: true,
     status: outcome,
     startedAt,
     completedAt,
+    stepResults,
     executionLogs: logs,
     verification,
   };

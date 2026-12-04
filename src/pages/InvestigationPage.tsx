@@ -1,20 +1,29 @@
 import {
   AlertTriangle,
+  BookOpen,
   Brain,
   CheckCircle2,
   FilePlus2,
   FileWarning,
   GitBranch,
+  Lock,
   Play,
   Wrench,
+  XCircle,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { CopilotPanel } from '../components/CopilotPanel';
 import { DependencyTopology } from '../components/DependencyTopology';
 import { nexusApi } from '../services/api';
-import type { Incident, InvestigationRecord, RecoveryActionType } from '../types/nexus';
+import type {
+  Incident,
+  InvestigationRecord,
+  RecoveryActionType,
+  RootCauseCorrelation,
+  RunbookRecommendation,
+} from '../types/nexus';
 import type { NavTab } from '../types/nav';
-import { formatTimestamp, severityTextClass } from '../utils/format';
+import { formatTimestamp, severityTextClass, statusLabel } from '../utils/format';
 
 interface InvestigationPageProps {
   operatorName: string;
@@ -28,7 +37,7 @@ interface InvestigationPageProps {
 const PROGRESS_LABELS = [
   '1. Incident Understanding — Reading metadata & service impact',
   '2. Diagnostic Collection — Gathering attached log bundles',
-  '3. Service & Environment Mapping — Resolving NEXUS MART topology',
+  '3. Service & Environment Mapping — Resolving QBite & legacy topology',
   '4. Evidence Gap Analysis — Checking missing telemetry & dumps',
   '5. Evidence Evaluation — Correlating errors & timing patterns',
   '6. Root-Cause Hypothesis Generation — Formulating ranked causes',
@@ -60,6 +69,8 @@ export function InvestigationPage({
   const [logUploadOpen, setLogUploadOpen] = useState(false);
   const [quickLogs, setQuickLogs] = useState('');
   const [uploadingLogs, setUploadingLogs] = useState(false);
+  const [recommendation, setRecommendation] = useState<RunbookRecommendation | null>(null);
+  const [correlation, setCorrelation] = useState<RootCauseCorrelation | null>(null);
 
   const targetId = (selectedIncidentId || incidents[0]?.id || '').trim();
 
@@ -84,13 +95,20 @@ export function InvestigationPage({
       setInvestigationError(null);
       setLatestInvestigation(null);
       setInvestigations([]);
+      setRecommendation(null);
+      setCorrelation(null);
     }
     try {
-      const res = await nexusApi.getAnalysis(cleanId);
+      const [res, recRes] = await Promise.all([
+        nexusApi.getAnalysis(cleanId),
+        nexusApi.recommendRunbook(cleanId).catch(() => null),
+      ]);
       setActiveIncident(res.incident);
       setInvestigations(res.investigations);
       setLatestInvestigation(res.latestInvestigation);
       setLogsCount(res.logsCount);
+      setCorrelation(res.correlation ?? null);
+      if (recRes) setRecommendation(recRes.recommendation);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load analysis.';
       if (!preserveAlerts) setInvestigationError(msg);
@@ -166,11 +184,11 @@ export function InvestigationPage({
     }
   };
 
-  const handleGeneratePlan = async (actionType?: RecoveryActionType) => {
+  const handleGeneratePlan = async (actionType?: RecoveryActionType, runbookId?: string) => {
     if (!targetId) return;
     setCreatingPlan(true);
     try {
-      const res = await nexusApi.createRecoveryPlan(targetId, actionType, operatorName);
+      const res = await nexusApi.createRecoveryPlan(targetId, actionType, operatorName, runbookId);
       onToast(
         'success',
         `Recovery Plan ${res.recoveryPlan.id} Created`,
@@ -487,13 +505,95 @@ export function InvestigationPage({
 
                   <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-cyan-300">Primary Root-Cause Hypothesis</span>
+                      <span className="text-xs font-semibold text-violet-300">Primary Root-Cause Hypothesis</span>
                       <span className="text-xs font-mono text-slate-300">{report.confidenceEstimate}</span>
                     </div>
                     <p className="text-sm font-medium text-white">{report.primaryRootCause}</p>
                     <p className="text-xs text-slate-300 leading-relaxed">{report.rootCauseExplanation}</p>
+                    {report.businessImpact && (
+                      <p className="text-xs text-amber-300/90 pt-1 border-t border-slate-800/80">
+                        <span className="font-semibold">Business Impact:</span> {report.businessImpact}
+                      </p>
+                    )}
+                    {(report.verificationCriteria ?? []).length > 0 && (
+                      <p className="text-xs text-emerald-300/90">
+                        <span className="font-semibold">Verification Criteria:</span>{' '}
+                        {(report.verificationCriteria ?? []).join(' · ')}
+                      </p>
+                    )}
                   </div>
+
+                  {/* Multiple Ranked Hypotheses with Confidence Rationale */}
+                  {(report.hypotheses ?? []).length > 0 && (
+                    <div className="space-y-2.5 pt-2 border-t border-slate-800/80">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-white">
+                          Ranked Root-Cause Hypotheses ({report.hypotheses.length})
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-400">EVIDENCE-WEIGHTED REASONING</span>
+                      </div>
+                      <div className="space-y-2">
+                        {report.hypotheses.map((hyp, idx) => (
+                          <div
+                            key={hyp.id}
+                            className="rounded-lg border border-slate-800 bg-[#070B14] p-3 text-xs space-y-1.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-semibold text-slate-100">
+                                <span className="font-mono text-violet-400 mr-1.5">#{idx + 1}</span>
+                                {hyp.title}
+                              </span>
+                              <span className="font-mono text-cyan-300">
+                                {hyp.confidencePercent !== null
+                                  ? `${hyp.confidencePercent}% (${hyp.confidenceLabel})`
+                                  : hyp.confidenceLabel}
+                              </span>
+                            </div>
+                            <p className="text-slate-300 leading-relaxed">{hyp.explanation}</p>
+                            <p className="text-[11px] text-slate-400">
+                              <span className="text-slate-300 font-medium">Reasoning:</span> {hyp.confidenceRationale}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
+
+                {/* Related & Correlated Incidents */}
+                {correlation && correlation.relatedIncidents.length > 0 && (
+                  <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-3 text-xs">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-sm font-semibold text-white">
+                        Related &amp; Correlated Incidents ({correlation.relatedIncidents.length})
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('root-cause', targetId)}
+                        className="text-cyan-400 hover:text-cyan-300 font-mono text-[11px]"
+                      >
+                        Full Causal Graph →
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {correlation.relatedIncidents.map((rel) => (
+                        <button
+                          key={rel.incidentId}
+                          type="button"
+                          onClick={() => onSelectIncident(rel.incidentId)}
+                          className="text-left rounded-lg border border-slate-800 bg-[#070B14] hover:border-cyan-500/40 p-3 space-y-1 transition-colors"
+                        >
+                          <div className="flex items-center justify-between font-mono text-[11px]">
+                            <span className="text-cyan-400">{rel.incidentId}</span>
+                            <span className="text-slate-400">{statusLabel(rel.status)}</span>
+                          </div>
+                          <p className="font-medium text-slate-100 truncate">{rel.title}</p>
+                          <p className="text-[11px] text-slate-400 line-clamp-2">{rel.correlationNote}</p>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Observed Facts vs Missing Info */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -608,6 +708,109 @@ export function InvestigationPage({
                     ))}
                   </div>
                 </div>
+
+                {/* PS 2.1 Library Runbook Recommendation Engine */}
+                {recommendation && (
+                  <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-4 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <BookOpen className="w-4 h-4 text-violet-400" />
+                        <h4 className="text-sm font-semibold text-white">
+                          Runbook Recommendation Engine (Library Match Only)
+                        </h4>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('runbooks')}
+                        className="text-cyan-400 hover:text-cyan-300 font-mono text-[11px]"
+                      >
+                        Browse Library →
+                      </button>
+                    </div>
+
+                    {recommendation.selectedRunbook ? (
+                      <div className="rounded-lg border border-violet-500/30 bg-[#070B14] p-4 space-y-3">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div>
+                            <div className="flex items-center gap-2 font-mono text-[11px]">
+                              <span className="text-violet-300 font-semibold">
+                                {recommendation.selectedRunbook.id}
+                              </span>
+                              <span className="text-slate-500">·</span>
+                              <span className="text-emerald-400">
+                                Match Confidence {recommendation.confidenceScore}%
+                              </span>
+                            </div>
+                            <h5 className="text-sm font-semibold text-white mt-0.5">
+                              {recommendation.selectedRunbook.name}
+                            </h5>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={creatingPlan || !recommendation.preconditionsSatisfied}
+                            onClick={() =>
+                              void handleGeneratePlan(
+                                recommendation.selectedRunbook!.actionType,
+                                recommendation.selectedRunbook!.id
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-medium disabled:opacity-40 whitespace-nowrap"
+                          >
+                            {recommendation.preconditionsSatisfied ? (
+                              <Wrench className="w-3.5 h-3.5" />
+                            ) : (
+                              <Lock className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {recommendation.preconditionsSatisfied
+                                ? `Queue ${recommendation.selectedRunbook.id} Plan`
+                                : 'Blocked: Preconditions Unmet'}
+                            </span>
+                          </button>
+                        </div>
+
+                        <p className="text-slate-300 leading-relaxed">{recommendation.explanation}</p>
+
+                        {!recommendation.preconditionsSatisfied && recommendation.blockedReason && (
+                          <div className="rounded border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-200 flex items-start gap-2">
+                            <XCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                            <span>{recommendation.blockedReason}</span>
+                          </div>
+                        )}
+
+                        <div className="space-y-1.5 pt-2 border-t border-slate-800">
+                          <span className="text-slate-400 font-medium block">Precondition Verification</span>
+                          {recommendation.preconditionChecks.map((chk, idx) => (
+                            <div key={idx} className="flex items-start justify-between gap-2 text-[11px]">
+                              <span className={chk.satisfied ? 'text-emerald-300' : 'text-rose-300'}>
+                                {chk.satisfied ? '✓' : '✕'} {chk.condition}
+                              </span>
+                              <span className="text-slate-500 text-right">{chk.detail}</span>
+                            </div>
+                          ))}
+                        </div>
+
+                        {recommendation.alternatives.length > 0 && (
+                          <div className="space-y-1.5 pt-2 border-t border-slate-800">
+                            <span className="text-slate-400 font-medium block">Alternative Library Runbooks</span>
+                            {recommendation.alternatives.map((alt) => (
+                              <div key={alt.runbookId} className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                <span className="text-slate-200">
+                                  <span className="font-mono text-cyan-400">{alt.runbookId}</span> — {alt.name}
+                                </span>
+                                <span className="text-slate-400">
+                                  {alt.preconditionsSatisfied ? `Score ${alt.score}` : alt.blockedReason}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-slate-400">{recommendation.explanation}</p>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Right 5 cols: Detailed 9-Stage Investigation Pipeline */}

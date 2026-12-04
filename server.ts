@@ -6,7 +6,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { handleApiRequest } from './worker/router';
 import { DemoStorageAdapter } from './worker/services/demo-adapter';
-import type { SeedBundle } from './worker/services/seed';
+import { SEED_VERSION, type SeedBundle } from './worker/services/seed';
 import type { WorkerEnv } from './worker/types/env';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -30,13 +30,21 @@ function resolveListenPort(): number {
 
 const PORT = resolveListenPort();
 
-function isHostedPreviewEnvironment(): boolean {
-  return (
-    process.env.NODE_ENV === 'production' ||
-    process.env.DISABLE_HMR === 'true' ||
-    Boolean(process.env.NGINX_PORT) ||
-    Boolean(process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL')
-  );
+function isProductionBuildMode(): boolean {
+  return process.env.NODE_ENV === 'production';
+}
+
+function shouldEnableViteHmr(): boolean {
+  if (process.env.DISABLE_HMR === 'true' || isProductionBuildMode()) return false;
+  if (
+    process.env.NGINX_PORT ||
+    process.env.K_SERVICE ||
+    process.env.CLOUD_RUN_JOB ||
+    (process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL')
+  ) {
+    return false;
+  }
+  return process.env.ENABLE_HMR === 'true';
 }
 
 export function createPreviewStorage(): DemoStorageAdapter {
@@ -46,7 +54,7 @@ export function createPreviewStorage(): DemoStorageAdapter {
         if (fs.existsSync(DEMO_DB_PATH)) {
           const raw = fs.readFileSync(DEMO_DB_PATH, 'utf-8');
           const parsed = JSON.parse(raw) as SeedBundle;
-          if (parsed && parsed.seedVersion === 2) {
+          if (parsed && parsed.seedVersion === SEED_VERSION) {
             return parsed;
           }
         }
@@ -95,7 +103,7 @@ export async function createServerApp(httpServer?: http.Server) {
     const workerEnv: WorkerEnv = {
       GEMINI_API_KEY: process.env.GEMINI_API_KEY,
       GEMINI_MODEL: process.env.GEMINI_MODEL || 'gemini-4-hydrogen',
-      ENVIRONMENT: process.env.NODE_ENV === 'production' ? 'aistudio-preview' : 'aistudio-development',
+      ENVIRONMENT: isProductionBuildMode() ? 'aistudio-preview' : 'aistudio-development',
       STORAGE_MODE: 'demo-adapter',
     };
 
@@ -109,22 +117,22 @@ export async function createServerApp(httpServer?: http.Server) {
     res.send(Buffer.from(arrayBuffer));
   });
 
-  if (isHostedPreviewEnvironment()) {
+  if (isProductionBuildMode()) {
     const distPath = path.resolve(__dirname, 'dist');
-    if (process.env.NODE_ENV !== 'production') {
-      const { build } = await import('vite');
-      await build();
-    }
     app.use(express.static(distPath));
     app.get(/^(?!\/api\/).*/, (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
+    const enableHmr = shouldEnableViteHmr() && Boolean(httpServer);
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: httpServer ? { server: httpServer } : false,
+        host: '0.0.0.0',
+        allowedHosts: true,
+        hmr: enableHmr ? { server: httpServer, path: '/__vite_hmr' } : false,
+        watch: process.env.DISABLE_HMR === 'true' ? null : {},
       },
       appType: 'spa',
     });
@@ -143,11 +151,12 @@ if (isMainModule) {
     .then((app) => {
       httpServer.on('request', app);
       httpServer.listen(PORT, '0.0.0.0', () => {
-        console.log(
-          `NEXUS AI server listening on http://0.0.0.0:${PORT} (mode: ${
-            isHostedPreviewEnvironment() ? 'static-preview-no-hmr' : 'vite-hmr'
-          })`
-        );
+        const modeLabel = isProductionBuildMode()
+          ? 'production-static'
+          : shouldEnableViteHmr()
+            ? 'vite-middleware-hmr'
+            : 'vite-middleware-no-hmr';
+        console.log(`NEXUS AI server listening on http://0.0.0.0:${PORT} (mode: ${modeLabel})`);
       });
     })
     .catch((err) => {

@@ -26,6 +26,10 @@ export type RecoveryActionType =
   | 'SIMULATED_WORKLOAD_THROTTLE'
   | 'SIMULATED_CACHE_CLEAR'
   | 'SIMULATED_CONNECTION_RETRY'
+  | 'SIMULATED_KITCHEN_RESYNC'
+  | 'SIMULATED_MENU_SYNC_REFRESH'
+  | 'SIMULATED_NOTIFICATION_RETRY'
+  | 'SIMULATED_LATENCY_MITIGATION'
   | 'SIMULATED_HEALTH_CHECK'
   | 'SIMULATED_AVAILABILITY_VERIFY'
   | 'SIMULATED_MONITOR_ONLY';
@@ -37,13 +41,15 @@ export type ApprovalStatus =
   | 'MORE_EVIDENCE_REQUESTED'
   | 'EXPIRED';
 
-export type ExecutionOutcome = 'SUCCESS' | 'FAILED' | 'PARTIAL_SUCCESS';
+export type ExecutionOutcome = 'SUCCESS' | 'FAILED' | 'PARTIAL_SUCCESS' | 'CANCELLED' | 'ROLLED_BACK';
 
 export type VerificationOutcome = 'VERIFIED' | 'FAILED' | 'INCONCLUSIVE';
 
 export type SimulationEnvironmentMode = 'NORMAL' | 'INCIDENT' | 'RECOVERED';
 
 export type ServiceHealthStatus = 'HEALTHY' | 'DEGRADED' | 'UNHEALTHY';
+
+export type QBiteIntegrationMode = 'SIMULATION' | 'REAL_QBITE';
 
 export type AuditEventType =
   | 'INCIDENT_CREATED'
@@ -64,17 +70,38 @@ export type AuditEventType =
   | 'RECOVERY_SIMULATION_EXECUTED'
   | 'VERIFICATION_COMPLETED'
   | 'SCENARIO_RESET'
+  | 'QBITE_INCIDENT_INJECTED'
+  | 'QBITE_SCENARIO_RESET'
+  | 'INTEGRATION_MODE_CHANGED'
+  | 'INTEGRATION_SELF_TEST'
   | 'ENVIRONMENT_MODE_CHANGED'
-  | 'DEMO_DATA_RESET';
+  | 'DEMO_DATA_RESET'
+  | 'TICKET_CREATED'
+  | 'TICKET_UPDATED'
+  | 'TICKET_ESCALATED'
+  | 'TICKET_REOPENED'
+  | 'AI_TRIAGE_COMPLETED'
+  | 'RUNBOOK_RECOMMENDED'
+  | 'RUNBOOK_CREATED'
+  | 'RUNBOOK_UPDATED'
+  | 'RUNBOOK_EXECUTION_CANCELLED'
+  | 'RUNBOOK_ROLLED_BACK'
+  | 'ALERT_IMPORTED'
+  | 'LIVE_DEMO_TRIGGERED'
+  | 'SIMULATED_FAULT_INJECTED';
 
 export interface SyntheticTelemetrySnapshot {
   healthStatus?: ServiceHealthStatus;
   httpCode?: number | null;
   cpuPercent?: number | null;
   memoryPercent?: number | null;
+  responseTimeMs?: number | null;
+  errorRatePercent?: number | null;
+  requestCount?: number | null;
   latencyStatus?: string;
   poolState?: string;
   paymentConnectivity?: string;
+  syncState?: string;
   note?: string;
 }
 
@@ -168,6 +195,47 @@ export interface RootCauseHypothesis {
   additionalEvidenceNeeded?: string[];
 }
 
+export interface SymptomCauseLink {
+  symptom: string;
+  source: string;
+  linkedCause: string;
+  classification: 'CONFIRMED_EVIDENCE' | 'AI_HYPOTHESIS';
+  confidence: 'HIGH' | 'MEDIUM' | 'LOW';
+}
+
+export interface IncidentTimelineEvent {
+  id: string;
+  timestamp: string;
+  stage: string;
+  actor: string;
+  title: string;
+  detail: string;
+  category: 'INCIDENT' | 'LOG' | 'TRIAGE' | 'INVESTIGATION' | 'RECOVERY' | 'APPROVAL' | 'VERIFICATION' | 'TICKET';
+}
+
+export interface IncidentLifecycleSummary {
+  currentStage: 'DETECT' | 'TRIAGE' | 'INVESTIGATE' | 'PLAN' | 'APPROVAL' | 'EXECUTE' | 'VERIFY' | 'REPORT';
+  completedStages: string[];
+  latestExecution: ExecutionRecord | null;
+  latestApproval: ApprovalRecord | null;
+  linkedTicket: ITTicket | null;
+  latestTriage: AITriageResult | null;
+}
+
+export type SimulatedFaultType = 'SERVICE_OUTAGE' | 'API_FAILURE' | 'DB_CONNECTIVITY' | 'LATENCY_SPIKE';
+
+export interface SimulatedFaultResult {
+  ok: boolean;
+  faultType: SimulatedFaultType;
+  targetService: string;
+  correlatedService: string;
+  incident: Incident;
+  logs: DiagnosticLogRecord[];
+  ticket: ITTicket;
+  enterprise: EnterpriseSnapshot;
+  message: string;
+}
+
 export interface InvestigationReport {
   incidentId: string;
   incidentSummary: string;
@@ -193,6 +261,8 @@ export interface InvestigationReport {
     'User' | 'Application' | 'API' | 'Database' | 'Infrastructure',
     'VERIFIED_IMPACTED' | 'SUSPECTED_UNVERIFIED' | 'NO_EVIDENCE'
   >;
+  symptomCauseLinks?: SymptomCauseLink[];
+  businessImpact?: string;
   verificationCriteria?: string[];
   requiresHumanApproval?: boolean;
 }
@@ -232,6 +302,8 @@ export interface RecoveryPlan {
   rollbackRecommendation: string;
   approvalRequired: boolean;
   planHash: string;
+  runbookId?: string | null;
+  runbookName?: string | null;
   status: 'DRAFT' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'EXECUTED' | 'SUPERSEDED';
   createdAt: string;
   updatedAt: string;
@@ -259,10 +331,24 @@ export interface VerificationResult {
   afterState: string;
   beforeHttpCode: number | null;
   afterHttpCode: number | null;
+  beforeResponseTimeMs?: number | null;
+  afterResponseTimeMs?: number | null;
+  beforeErrorRate?: number | null;
+  afterErrorRate?: number | null;
   passed: boolean;
   outcome?: VerificationOutcome;
   summary: string;
   verifiedAt: string;
+}
+
+export interface ExecutionStepState {
+  order: number;
+  title: string;
+  detail: string;
+  status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'ROLLED_BACK';
+  resultSummary: string;
+  startedAt: string;
+  completedAt: string;
 }
 
 export interface ExecutionRecord {
@@ -271,10 +357,14 @@ export interface ExecutionRecord {
   recoveryPlanId: string;
   approvalId: string;
   actionType: RecoveryActionType;
+  runbookId?: string | null;
   simulated: true;
   status: ExecutionOutcome;
+  cancelled?: boolean;
+  rolledBack?: boolean;
   startedAt: string;
   completedAt: string;
+  stepResults?: ExecutionStepState[];
   executionLogs: { timestamp: string; stage: string; message: string; level: 'INFO' | 'SUCCESS' | 'ERROR' }[];
   verification: VerificationResult;
 }
@@ -306,6 +396,14 @@ export interface VirtualService {
   description: string;
   tier: 'Edge' | 'Application' | 'Worker' | 'Data' | 'Integration' | 'Monitoring' | 'Network';
   healthStatus: ServiceHealthStatus;
+  responseTimeMs: number;
+  errorRatePercent: number;
+  requestCount: number;
+  lastHealthCheck: string;
+  dependencies: string[];
+  affectedWorkflows: string[];
+  associatedLogCount: number;
+  isSimulated: true;
   metrics: {
     cpuPercent: number;
     memoryPercent: number;
@@ -327,19 +425,39 @@ export interface ServiceDependencyEdge {
   protocol: string;
 }
 
+export interface QBiteBusinessPersona {
+  persona: 'Student' | 'Kitchen Staff' | 'Administrator';
+  summary: string;
+  workflows: string[];
+}
+
+export interface BusinessWorkflow {
+  id: string;
+  persona: 'Student' | 'Kitchen Staff' | 'Administrator';
+  name: string;
+  steps: string[];
+  dependentServices: string[];
+  status: 'OPERATIONAL' | 'DEGRADED' | 'DISRUPTED';
+  impactSummary: string;
+}
+
 export interface DemoScenario {
   code: string;
   name: string;
   incidentId: string;
+  enterpriseGroup: 'QBITE' | 'NEXUS_LEGACY';
   severity: IncidentSeverity;
   service: string;
   businessImpact: string;
+  affectedWorkflows: string[];
   technicalDescription: string;
   syntheticLogs: string[];
   syntheticTelemetry: SyntheticTelemetrySnapshot;
+  expectedTelemetryChanges: string[];
   expectedInvestigationGoals: string[];
   permittedRecoveryActions: RecoveryActionType[];
   verificationCriteria: string;
+  injectionStatus?: 'INJECTED' | 'IDLE' | 'RECOVERED';
 }
 
 export interface SimulationStreamEvent {
@@ -353,15 +471,22 @@ export interface SimulationStreamEvent {
 
 export interface EnterpriseSnapshot {
   simulatedBanner: string;
-  companyName: 'NEXUS MART';
+  companyName: 'QBite – SVCE Smart Cafe' | 'NEXUS MART';
   industry: string;
   environment: string;
   infrastructure: string;
   operationalPurpose: string;
+  businessDescription: string;
   environmentMode: SimulationEnvironmentMode;
+  integrationMode: QBiteIntegrationMode;
+  realQBiteConnected: boolean;
+  businessPersonas: QBiteBusinessPersona[];
+  workflows: BusinessWorkflow[];
   services: VirtualService[];
   topology: ServiceDependencyEdge[];
   scenarios: DemoScenario[];
+  qbiteScenarios: DemoScenario[];
+  legacyScenarios: DemoScenario[];
   eventStream: SimulationStreamEvent[];
 }
 
@@ -370,11 +495,78 @@ export interface CopilotResponse {
   question: string;
   answer: string;
   groundedFacts: string[];
+  evidenceReferences?: string[];
+  contextDomainsUsed?: string[];
   missingEvidenceNote: string | null;
   aiGenerated: boolean;
   engineLabel: 'GEMINI AI' | 'RULE-BASED FALLBACK';
   modelName: string;
   answeredAt: string;
+}
+
+export interface RelatedIncidentMatch {
+  incidentId: string;
+  title: string;
+  affectedService: string;
+  severity: IncidentSeverity;
+  status: IncidentStatus;
+  relationshipType: 'CONNECTED_DEPENDENCY' | 'SIMILAR_ROOT_CAUSE' | 'SAME_SERVICE';
+  correlationNote: string;
+}
+
+export interface CascadingFailureLink {
+  fromService: string;
+  toService: string;
+  protocol: string;
+  riskLevel: RiskLevel;
+  impactedWorkflows: string[];
+  detail: string;
+}
+
+export interface RootCauseCorrelation {
+  incidentId: string;
+  primaryService: string;
+  connectedServices: string[];
+  relatedIncidents: RelatedIncidentMatch[];
+  cascadingRisks: CascadingFailureLink[];
+  cautionNote: string;
+}
+
+export interface FutureRecoveryCapability {
+  actionType: RecoveryActionType;
+  actionName: string;
+  targetService: string;
+  requiredPermissions: string[];
+  preconditions: string[];
+  verificationMethod: string;
+  rollbackStrategy: string;
+  requiresHumanApproval: true;
+  executionStatus: 'SIMULATION_ONLY' | 'PREPARED_DISABLED';
+}
+
+export interface IntegrationStatusReport {
+  statusMessage: string;
+  activeMode: QBiteIntegrationMode;
+  simulationStatus: 'ACTIVE' | 'STANDBY';
+  realQBiteStatus: 'NOT_CONNECTED';
+  realQBiteConfigured: boolean;
+  connectors: {
+    apiConnector: { status: 'SIMULATED_ACTIVE' | 'NOT_CONNECTED'; endpointConfigured: boolean; detail: string };
+    firebaseConnector: { status: 'NOT_CONNECTED'; collectionMappingReady: boolean; detail: string };
+    permissions: { status: 'NOT_PROVISIONED'; requiredScopes: string[] };
+    lastSync: string | null;
+  };
+  architectureLayers: { layer: string; component: string; state: string; detail: string }[];
+  configurationChecklist: { id: string; item: string; completed: boolean; detail: string }[];
+  domainMappings: { domain: string; fields: string[]; externalSchemaAssumed: false; note: string }[];
+  readOnlyMonitoringCapabilities: { capability: string; targetService: string; status: string }[];
+  futureRecoveryActions: FutureRecoveryCapability[];
+  lastTestResult: {
+    testedAt: string;
+    simulationAdapterOk: boolean;
+    liveAdapterConnected: boolean;
+    summary: string;
+  } | null;
 }
 
 export interface IncidentDetailBundle {
@@ -386,6 +578,8 @@ export interface IncidentDetailBundle {
   approvals: ApprovalRecord[];
   executions: ExecutionRecord[];
   auditLogs: AuditLogRecord[];
+  ticket?: ITTicket | null;
+  latestTriage?: AITriageResult | null;
 }
 
 export interface DashboardSummary {
@@ -475,4 +669,153 @@ export interface IncidentAnalysisData {
   engine: 'Gemini' | 'Demo Analyzer' | null;
   investigations: InvestigationRecord[];
   logsCount: number;
+  correlation?: RootCauseCorrelation;
+  timeline?: IncidentTimelineEvent[];
+  symptomCauseLinks?: SymptomCauseLink[];
+  lifecycleSummary?: IncidentLifecycleSummary;
 }
+
+export type TicketPriority = 'P1' | 'P2' | 'P3' | 'P4';
+
+export type TicketStatus =
+  | 'NEW'
+  | 'TRIAGED'
+  | 'INVESTIGATING'
+  | 'AWAITING_APPROVAL'
+  | 'EXECUTING'
+  | 'VERIFYING'
+  | 'RESOLVED'
+  | 'FAILED'
+  | 'REJECTED'
+  | 'ESCALATED'
+  | 'REOPENED';
+
+export interface TicketActivityEntry {
+  id: string;
+  timestamp: string;
+  actor: string;
+  action: string;
+  fromStatus?: TicketStatus | null;
+  toStatus?: TicketStatus | null;
+  note: string;
+}
+
+export interface ITTicket {
+  id: string;
+  incidentId: string;
+  title: string;
+  description: string;
+  category: IncidentCategory;
+  severity: IncidentSeverity;
+  priority: TicketPriority;
+  status: TicketStatus;
+  assignedTeam: string;
+  assignedOperator: string;
+  affectedService: string;
+  aiDiagnosis: string | null;
+  selectedRunbookId: string | null;
+  selectedRunbookName: string | null;
+  approvalStatus: ApprovalStatus | 'NOT_REQUESTED';
+  executionStatus: ExecutionOutcome | 'NOT_STARTED' | 'RUNNING';
+  verificationResult: VerificationOutcome | 'PENDING' | null;
+  resolutionNotes: string | null;
+  createdAt: string;
+  updatedAt: string;
+  activityHistory: TicketActivityEntry[];
+}
+
+export interface RunbookStep {
+  order: number;
+  title: string;
+  detail: string;
+}
+
+export interface RunbookRecord {
+  id: string;
+  name: string;
+  description: string;
+  category: IncidentCategory;
+  targetServices: string[];
+  triggerConditions: string[];
+  preconditions: string[];
+  diagnosticSteps: string[];
+  recoveryActions: RunbookStep[];
+  actionType: RecoveryActionType;
+  riskLevel: RiskLevel;
+  approvalPolicy: string;
+  expectedResults: string;
+  verificationCriteria: string[];
+  rollbackInstructions: string;
+  isCustom: boolean;
+  updatedAt: string;
+}
+
+export interface RunbookPreconditionCheck {
+  condition: string;
+  satisfied: boolean;
+  detail: string;
+}
+
+export interface RunbookAlternative {
+  runbookId: string;
+  name: string;
+  actionType: RecoveryActionType;
+  score: number;
+  reason: string;
+  preconditionsSatisfied: boolean;
+  blockedReason: string | null;
+}
+
+export interface RunbookRecommendation {
+  incidentId: string;
+  selectedRunbookId: string | null;
+  selectedRunbook: RunbookRecord | null;
+  confidenceScore: number;
+  explanation: string;
+  preconditionsSatisfied: boolean;
+  preconditionChecks: RunbookPreconditionCheck[];
+  blockedReason: string | null;
+  alternatives: RunbookAlternative[];
+  recommendedAt: string;
+}
+
+export type EscalationLevel = 'L1_MONITOR' | 'L2_SRE_ONCALL' | 'L3_SERVICE_OWNER';
+
+export interface AITriageResult {
+  id: string;
+  incidentId: string;
+  detectedIssue: string;
+  category: IncidentCategory;
+  severity: IncidentSeverity;
+  priority: TicketPriority;
+  affectedService: string;
+  businessImpact: string;
+  confidenceScore: number;
+  evidenceSummary: string;
+  recommendedNextAction: string;
+  recommendedRunbookId: string | null;
+  escalationLevel?: EscalationLevel;
+  escalationReason?: string;
+  troubleshootingSteps?: string[];
+  provider: 'GEMINI' | 'DEMO_DETERMINISTIC';
+  autoProcessed: boolean;
+  createdAt: string;
+}
+
+export interface ScorecardMetrics {
+  syntheticBanner: string;
+  totalIncidentsReceived: number;
+  automaticallyClassifiedIncidents: number;
+  correctRunbookMatches: number;
+  evaluatedRunbookCases: number;
+  approvedRecoveries: number;
+  successfulRecoveries: number;
+  failedRecoveries: number;
+  verifiedResolutions: number;
+  avgSimulatedTriageMinutes: number;
+  avgSimulatedResolutionMinutes: number;
+  ticketsAwaitingAction: number;
+  ticketsByStatus: { status: string; count: number }[];
+  runbookCoverage: { runbookId: string; name: string; matchedCount: number }[];
+}
+

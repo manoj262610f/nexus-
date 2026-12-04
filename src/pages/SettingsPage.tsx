@@ -1,4 +1,4 @@
-import { Activity, Play, RotateCcw, ShieldCheck, UserCheck } from 'lucide-react';
+import { Activity, Play, PlugZap, RotateCcw, ShieldCheck, UserCheck } from 'lucide-react';
 import { useState } from 'react';
 import { ConfirmModal } from '../components/ConfirmModal';
 import type { ToastMessage } from '../components/Toast';
@@ -39,7 +39,11 @@ export function SettingsPage({
     try {
       await nexusApi.resetDemoData(operatorName);
       setConfirmOpen(false);
-      onToast('success', 'Demo Dataset Reset', 'Restored all 5 NEXUS MART synthetic baseline scenarios.');
+      onToast(
+        'success',
+        'Demo Dataset Reset',
+        'Restored all QBite – SVCE Smart Cafe (INC-QB001..INC-QB006) and legacy benchmark scenarios.'
+      );
       onDemoResetComplete();
     } catch (err) {
       onToast('error', 'Reset failed', err instanceof Error ? err.message : undefined);
@@ -50,7 +54,9 @@ export function SettingsPage({
 
   const handleScenarioReset = async (scenarioId: string) => {
     try {
-      const res = await nexusApi.resetScenario(scenarioId, operatorName);
+      const res = scenarioId.startsWith('INC-QB')
+        ? await nexusApi.resetQBiteScenario(scenarioId, operatorName)
+        : await nexusApi.resetScenario(scenarioId, operatorName);
       onToast('success', `${scenarioId} Reset`, res.message);
       onDemoResetComplete();
     } catch (err) {
@@ -65,17 +71,27 @@ export function SettingsPage({
           <div>
             <h2 className="text-base font-semibold text-white">Platform &amp; Simulation Configuration</h2>
             <p className="text-xs text-slate-400">
-              NEXUS MART synthetic environment configuration and server-side diagnostic status.
+              QBite – SVCE Smart Cafe synthetic environment configuration, server diagnostics, and integration readiness.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('health')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-xs text-cyan-300"
-          >
-            <Activity className="w-3.5 h-3.5" />
-            <span>Open System Diagnostics</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('integration')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-xs text-amber-200"
+            >
+              <PlugZap className="w-3.5 h-3.5" />
+              <span>QBite Integration</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('health')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-xs text-cyan-300"
+            >
+              <Activity className="w-3.5 h-3.5" />
+              <span>System Diagnostics</span>
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
@@ -130,33 +146,53 @@ export function SettingsPage({
 
       {/* Independent Scenario & Full Reset Controls */}
       <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-4">
-        <h3 className="text-sm font-semibold text-white">Scenario &amp; Demo Data Controls</h3>
+        <h3 className="text-sm font-semibold text-white">QBite &amp; Benchmark Scenario Reset Controls</h3>
         <p className="text-xs text-slate-400">
-          Reset an individual NEXUS MART scenario cleanly or restore the entire demo dataset.
+          Restore any individual QBite or legacy benchmark scenario cleanly without affecting other incidents.
         </p>
 
-        <div className="flex flex-wrap gap-2">
-          {['INC-1001', 'INC-1002', 'INC-1003', 'INC-1004', 'INC-1005'].map((id) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => void handleScenarioReset(id)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-[#070B14] hover:border-amber-500/50 text-xs font-mono text-slate-200"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>Reset {id}</span>
-            </button>
-          ))}
+        <div className="space-y-2">
+          <p className="text-[11px] font-mono text-cyan-400">QBite – SVCE Smart Cafe (INC-QB001..INC-QB006)</p>
+          <div className="flex flex-wrap gap-2">
+            {['INC-QB001', 'INC-QB002', 'INC-QB003', 'INC-QB004', 'INC-QB005', 'INC-QB006'].map((id) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => void handleScenarioReset(id)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-[#070B14] hover:border-emerald-500/50 text-xs font-mono text-slate-200"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset {id}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <p className="text-[11px] font-mono text-slate-400">NEXUS MART Legacy Benchmarks (INC-1001..INC-1005)</p>
+          <div className="flex flex-wrap gap-2">
+            {['INC-1001', 'INC-1002', 'INC-1003', 'INC-1004', 'INC-1005'].map((id) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => void handleScenarioReset(id)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-[#070B14] hover:border-amber-500/50 text-xs font-mono text-slate-200"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset {id}</span>
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-3 pt-2 border-t border-slate-800">
           <button
             type="button"
-            onClick={() => onLaunchMissionMode('INC-1001')}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white"
+            onClick={() => onLaunchMissionMode('INC-QB001')}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-medium text-white"
           >
             <Play className="w-4 h-4" />
-            <span>Launch Mission Mode</span>
+            <span>Launch QBite Mission Mode</span>
           </button>
           <button
             type="button"
@@ -175,7 +211,7 @@ export function SettingsPage({
           <span>Active Security &amp; Operational Safeguards</span>
         </div>
         <ul className="space-y-1.5 text-slate-300 list-disc pl-5">
-          <li>All NEXUS MART recovery operations are strictly simulated; no host shell commands are executed.</li>
+          <li>Real QBite and Firebase integrations remain disconnected; all actions execute strictly in simulation.</li>
           <li>Diagnostic logs are quarantined inside untrusted telemetry delimiters to mitigate prompt injection.</li>
           <li>Server-side authorization validates approval status, expiration, and SHA-256 plan hash integrity.</li>
           <li>Duplicate execution prevention blocks re-running an already executed recovery plan.</li>
@@ -185,7 +221,7 @@ export function SettingsPage({
       <ConfirmModal
         open={confirmOpen}
         title="Reset All Demo Data?"
-        description="This will replace all current incidents, uploaded logs, investigations, approvals, and simulated executions with the 5 baseline NEXUS MART synthetic demo scenarios."
+        description="This will replace all current incidents, uploaded logs, investigations, approvals, and simulated executions with the baseline QBite – SVCE Smart Cafe and NEXUS benchmark scenarios."
         confirmLabel="Reset Demo Data"
         destructive
         busy={resetting}

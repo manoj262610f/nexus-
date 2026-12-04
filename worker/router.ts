@@ -12,17 +12,42 @@ import {
   handleExecuteRecovery,
   handleGetAnalysis,
   handleGetIncident,
+  handleGetIntegrationStatus,
   handleGetRecoveryCenter,
   handleHealth,
+  handleInjectQBiteScenario,
   handleInvestigate,
   handleListIncidents,
   handleListScenarios,
   handleRequestMoreEvidence,
+  handleResetAllQBite,
+  handleResetQBiteScenario,
   handleResetScenario,
   handleSetEnvironmentMode,
+  handleSetIntegrationMode,
+  handleSimulateFault,
   handleSubmitLogs,
+  handleTestIntegration,
   handleUpdateIncident,
 } from './handlers/api';
+import {
+  handleAutoProcessTriage,
+  handleCancelExecution,
+  handleCreateTicket,
+  handleGetTicket,
+  handleImportSyntheticAlert,
+  handleListRunbooks,
+  handleListTickets,
+  handleListTriage,
+  handleRecommendRunbook,
+  handleRetryRecoveryPlan,
+  handleRollbackExecution,
+  handleRunTriage,
+  handleSaveRunbook,
+  handleScorecard,
+  handleTriggerLiveDemo,
+  handleUpdateTicket,
+} from './handlers/ps21';
 import { cleanString, errorResponse, jsonResponse, parseJsonBody } from './middleware/validation';
 import type { StorageAdapter } from './services/storage';
 import type { WorkerEnv } from './types/env';
@@ -62,6 +87,32 @@ export async function handleApiRequest(
       return await handleResetScenario(storage, scenarioId, request);
     }
 
+    const qbiteInjectMatch = path.match(/^\/api\/v1\/qbite\/inject\/([A-Za-z0-9_-]+)$/);
+    if (qbiteInjectMatch && method === 'POST') {
+      return await handleInjectQBiteScenario(storage, decodeURIComponent(qbiteInjectMatch[1]), request);
+    }
+
+    if (method === 'POST' && path === '/api/v1/qbite/reset-all') {
+      return await handleResetAllQBite(storage, request);
+    }
+
+    const qbiteResetMatch = path.match(/^\/api\/v1\/qbite\/reset\/([A-Za-z0-9_-]+)$/);
+    if (qbiteResetMatch && method === 'POST') {
+      return await handleResetQBiteScenario(storage, decodeURIComponent(qbiteResetMatch[1]), request);
+    }
+
+    if (method === 'GET' && path === '/api/v1/integration/status') {
+      return await handleGetIntegrationStatus(storage, env);
+    }
+
+    if (method === 'POST' && path === '/api/v1/integration/mode') {
+      return await handleSetIntegrationMode(storage, env, request);
+    }
+
+    if (method === 'POST' && path === '/api/v1/integration/test') {
+      return await handleTestIntegration(storage, env, request);
+    }
+
     if (method === 'GET' && path === '/api/v1/dashboard/summary') {
       return await handleDashboardSummary(storage, env);
     }
@@ -72,6 +123,71 @@ export async function handleApiRequest(
 
     if (method === 'POST' && path === '/api/v1/incidents') {
       return await handleCreateIncident(storage, request);
+    }
+
+    // PS 2.1 Alerts, Triage, Runbooks, Tickets, Scorecard, Live Demo
+    if (method === 'POST' && path === '/api/v1/alerts/import') {
+      return await handleImportSyntheticAlert(storage, env, request);
+    }
+
+    if (method === 'GET' && path === '/api/v1/triage') {
+      return await handleListTriage(storage, url);
+    }
+
+    if (method === 'POST' && path === '/api/v1/triage/auto-process') {
+      return await handleAutoProcessTriage(storage, env, request);
+    }
+
+    if (method === 'GET' && path === '/api/v1/runbooks') {
+      return await handleListRunbooks(storage);
+    }
+
+    if (method === 'POST' && path === '/api/v1/runbooks') {
+      return await handleSaveRunbook(storage, request);
+    }
+
+    const runbookPatchMatch = path.match(/^\/api\/v1\/runbooks\/([A-Za-z0-9_-]+)$/);
+    if (runbookPatchMatch && method === 'PATCH') {
+      return await handleSaveRunbook(storage, request, decodeURIComponent(runbookPatchMatch[1]).toUpperCase());
+    }
+
+    if (method === 'GET' && path === '/api/v1/tickets') {
+      return await handleListTickets(storage, url);
+    }
+
+    if (method === 'POST' && path === '/api/v1/tickets') {
+      return await handleCreateTicket(storage, request);
+    }
+
+    const ticketMatch = path.match(/^\/api\/v1\/tickets\/([A-Za-z0-9_-]+)$/);
+    if (ticketMatch) {
+      const ticketId = decodeURIComponent(ticketMatch[1]);
+      if (method === 'GET') return await handleGetTicket(storage, ticketId);
+      if (method === 'PATCH') return await handleUpdateTicket(storage, ticketId, request);
+    }
+
+    if (method === 'POST' && path === '/api/v1/demo/live-qbite-incident') {
+      return await handleTriggerLiveDemo(storage, request);
+    }
+
+    if (method === 'POST' && path === '/api/v1/simulation/fault') {
+      return await handleSimulateFault(storage, request);
+    }
+
+    if (method === 'GET' && path === '/api/v1/scorecard') {
+      return await handleScorecard(storage);
+    }
+
+    const exeActionMatch = path.match(/^\/api\/v1\/executions\/([A-Za-z0-9_-]+)\/(cancel|rollback)$/);
+    if (exeActionMatch && method === 'POST') {
+      const exeId = decodeURIComponent(exeActionMatch[1]);
+      if (exeActionMatch[2] === 'cancel') return await handleCancelExecution(storage, exeId, request);
+      return await handleRollbackExecution(storage, exeId, request);
+    }
+
+    const retryPlanMatch = path.match(/^\/api\/v1\/recovery-plans\/([A-Za-z0-9_-]+)\/retry$/);
+    if (retryPlanMatch && method === 'POST') {
+      return await handleRetryRecoveryPlan(storage, decodeURIComponent(retryPlanMatch[1]), request);
     }
 
     if (method === 'GET' && path === '/api/v1/logs') {
@@ -120,7 +236,7 @@ export async function handleApiRequest(
 
     // Parameterized routes under /api/v1/incidents/:id...
     const incSubMatch = path.match(
-      /^\/api\/v1\/incidents\/([A-Za-z0-9_-]+)(?:\/(notes|logs|investigate|analysis|copilot|recovery-plan|execute|audit))?$/
+      /^\/api\/v1\/incidents\/([A-Za-z0-9_-]+)(?:\/(notes|logs|triage|runbook-recommendation|investigate|analysis|copilot|recovery-plan|execute|audit))?$/
     );
     if (incSubMatch) {
       const id = decodeURIComponent(incSubMatch[1]);
@@ -130,6 +246,8 @@ export async function handleApiRequest(
       if (!action && method === 'PATCH') return await handleUpdateIncident(storage, id, request);
       if (action === 'notes' && method === 'POST') return await handleAddNote(storage, id, request);
       if (action === 'logs' && method === 'POST') return await handleSubmitLogs(storage, id, request);
+      if (action === 'triage' && method === 'POST') return await handleRunTriage(storage, env, id, request);
+      if (action === 'runbook-recommendation' && method === 'GET') return await handleRecommendRunbook(storage, id);
       if (action === 'investigate' && method === 'POST') return await handleInvestigate(storage, env, id, request);
       if (action === 'analysis' && method === 'GET') return await handleGetAnalysis(storage, id);
       if (action === 'copilot' && method === 'POST') return await handleCopilotQuestion(storage, env, id, request);

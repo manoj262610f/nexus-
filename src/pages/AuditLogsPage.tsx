@@ -10,6 +10,12 @@ interface AuditLogsPageProps {
 }
 
 const SERVICES = [
+  'student-portal',
+  'order-api',
+  'kitchen-portal',
+  'firebase-database',
+  'notification-service',
+  'admin-portal',
   'checkout-web',
   'billing-worker-02',
   'orders-db',
@@ -33,6 +39,10 @@ const ACTION_TYPES = [
   'EXECUTION_BLOCKED',
   'RECOVERY_SIMULATION_EXECUTED',
   'VERIFICATION_COMPLETED',
+  'QBITE_INCIDENT_INJECTED',
+  'QBITE_SCENARIO_RESET',
+  'INTEGRATION_MODE_CHANGED',
+  'INTEGRATION_SELF_TEST',
   'SCENARIO_RESET',
   'ENVIRONMENT_MODE_CHANGED',
 ];

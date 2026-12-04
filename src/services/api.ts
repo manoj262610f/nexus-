@@ -1,4 +1,5 @@
 import type {
+  AITriageResult,
   ApiResponse,
   ApprovalRecord,
   AuditLogRecord,
@@ -9,6 +10,7 @@ import type {
   EnterpriseSnapshot,
   ExecutionRecord,
   HealthCheckReport,
+  ITTicket,
   Incident,
   IncidentAnalysisData,
   IncidentCategory,
@@ -16,14 +18,24 @@ import type {
   IncidentNote,
   IncidentSeverity,
   IncidentStatus,
+  IntegrationStatusReport,
   InvestigateIncidentData,
   InvestigationRecord,
   InvestigationReport,
+  QBiteIntegrationMode,
   RecoveryActionType,
   RecoveryPlan,
   RiskLevel,
+  RunbookRecommendation,
+  RunbookRecord,
+  ScorecardMetrics,
+  SimulatedFaultResult,
+  SimulatedFaultType,
   SimulationEnvironmentMode,
+  SymptomCauseLink,
   SyntheticTelemetrySnapshot,
+  TicketPriority,
+  TicketStatus,
 } from '../types/nexus';
 
 export class ApiError extends Error {
@@ -121,6 +133,15 @@ function validateAndNormalizeInvestigation(
     );
   }
 
+  const primaryRootCause =
+    typeof rawReport.primaryRootCause === 'string' && rawReport.primaryRootCause.trim()
+      ? rawReport.primaryRootCause
+      : 'Unconfirmed Root Cause';
+  const incidentSummary =
+    typeof rawReport.incidentSummary === 'string' && rawReport.incidentSummary.trim()
+      ? rawReport.incidentSummary
+      : 'Investigation report summary pending verification.';
+
   if (typeof rawReport.primaryRootCause !== 'string' || typeof rawReport.incidentSummary !== 'string') {
     throw new ApiError(
       'Invalid investigation response: report is missing required root-cause fields.',
@@ -140,7 +161,7 @@ function validateAndNormalizeInvestigation(
 
   const normalizedReport: InvestigationReport = {
     incidentId: incidentId || expectedIncidentId || '',
-    incidentSummary: rawReport.incidentSummary,
+    incidentSummary,
     evidenceSufficiency:
       rawReport.evidenceSufficiency === 'SUFFICIENT' ||
       rawReport.evidenceSufficiency === 'PARTIAL' ||
@@ -168,7 +189,7 @@ function validateAndNormalizeInvestigation(
             : [],
         }))
       : [],
-    primaryRootCause: rawReport.primaryRootCause,
+    primaryRootCause,
     rootCauseExplanation: String(rawReport.rootCauseExplanation || ''),
     confidenceEstimate: String(rawReport.confidenceEstimate || 'Unconfirmed'),
     supportingEvidence: Array.isArray(rawReport.supportingEvidence) ? rawReport.supportingEvidence.map(String) : [],
@@ -195,6 +216,10 @@ function validateAndNormalizeInvestigation(
             Database: 'NO_EVIDENCE',
             Infrastructure: 'NO_EVIDENCE',
           },
+    symptomCauseLinks: Array.isArray(rawReport.symptomCauseLinks)
+      ? (rawReport.symptomCauseLinks as SymptomCauseLink[])
+      : [],
+    businessImpact: typeof rawReport.businessImpact === 'string' ? rawReport.businessImpact : undefined,
     verificationCriteria: Array.isArray(rawReport.verificationCriteria)
       ? rawReport.verificationCriteria.map(String)
       : [],
@@ -280,7 +305,70 @@ export const nexusApi = {
       }
     ),
 
-  getDashboardSummary: () => requestJson<DashboardSummary>('/api/v1/dashboard/summary'),
+  injectQBiteScenario: (scenarioId: string, actor: string) =>
+    requestJson<{
+      ok: boolean;
+      incident: Incident | null;
+      scenario: DemoScenario;
+      enterprise: EnterpriseSnapshot;
+      message: string;
+    }>(`/api/v1/qbite/inject/${encodeURIComponent(scenarioId)}`, {
+      method: 'POST',
+      body: JSON.stringify({ actor }),
+    }),
+
+  resetQBiteScenario: (scenarioId: string, actor: string) =>
+    requestJson<{ ok: boolean; incident: Incident | null; enterprise: EnterpriseSnapshot; message: string }>(
+      `/api/v1/qbite/reset/${encodeURIComponent(scenarioId)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ actor }),
+      }
+    ),
+
+  resetAllQBite: (actor: string) =>
+    requestJson<{ ok: boolean; enterprise: EnterpriseSnapshot; message: string }>('/api/v1/qbite/reset-all', {
+      method: 'POST',
+      body: JSON.stringify({ actor }),
+    }),
+
+  getIntegrationStatus: () => requestJson<{ integration: IntegrationStatusReport }>('/api/v1/integration/status'),
+
+  setIntegrationMode: (mode: QBiteIntegrationMode, actor: string) =>
+    requestJson<{
+      switched: boolean;
+      activeMode: QBiteIntegrationMode;
+      message: string;
+      integration: IntegrationStatusReport;
+    }>('/api/v1/integration/mode', {
+      method: 'POST',
+      body: JSON.stringify({ mode, actor }),
+    }),
+
+  testIntegration: (actor: string) =>
+    requestJson<{ ok: boolean; checks: unknown[]; integration: IntegrationStatusReport }>('/api/v1/integration/test', {
+      method: 'POST',
+      body: JSON.stringify({ actor }),
+    }),
+
+  getDashboardSummary: async (): Promise<DashboardSummary> => {
+    const summary = await requestJson<DashboardSummary>('/api/v1/dashboard/summary');
+    return {
+      ...summary,
+      activeInvestigations: Array.isArray(summary.activeInvestigations)
+        ? summary.activeInvestigations
+            .map((inv) => {
+              try {
+                const norm = validateAndNormalizeInvestigation(inv, undefined, inv.incidentId);
+                return { ...norm, incidentTitle: inv.incidentTitle || norm.incidentId };
+              } catch {
+                return null;
+              }
+            })
+            .filter((x): x is DashboardSummary['activeInvestigations'][number] => x !== null)
+        : [],
+    };
+  },
 
   listIncidents: (params?: {
     search?: string;
@@ -322,7 +410,29 @@ export const nexusApi = {
       body: JSON.stringify(payload),
     }),
 
-  getIncidentDetail: (id: string) => requestJson<IncidentDetailBundle>(`/api/v1/incidents/${encodeURIComponent(id)}`),
+  getIncidentDetail: async (id: string): Promise<IncidentDetailBundle> => {
+    const bundle = await requestJson<IncidentDetailBundle>(`/api/v1/incidents/${encodeURIComponent(id)}`);
+    return {
+      ...bundle,
+      notes: Array.isArray(bundle.notes) ? bundle.notes : [],
+      logs: Array.isArray(bundle.logs) ? bundle.logs : [],
+      investigations: Array.isArray(bundle.investigations)
+        ? bundle.investigations
+            .map((item) => {
+              try {
+                return validateAndNormalizeInvestigation(item, undefined, id);
+              } catch {
+                return null;
+              }
+            })
+            .filter((x): x is InvestigationRecord => x !== null)
+        : [],
+      recoveryPlans: Array.isArray(bundle.recoveryPlans) ? bundle.recoveryPlans : [],
+      approvals: Array.isArray(bundle.approvals) ? bundle.approvals : [],
+      executions: Array.isArray(bundle.executions) ? bundle.executions : [],
+      auditLogs: Array.isArray(bundle.auditLogs) ? bundle.auditLogs : [],
+    };
+  },
 
   updateIncident: (
     id: string,
@@ -417,6 +527,12 @@ export const nexusApi = {
       engine: latestInvestigation ? (latestInvestigation.provider === 'GEMINI' ? 'Gemini' : 'Demo Analyzer') : null,
       investigations,
       logsCount: typeof data.logsCount === 'number' ? data.logsCount : 0,
+      correlation: data.correlation,
+      timeline: Array.isArray(data.timeline) ? data.timeline : [],
+      symptomCauseLinks: Array.isArray(data.symptomCauseLinks)
+        ? data.symptomCauseLinks
+        : latestInvestigation?.report?.symptomCauseLinks ?? [],
+      lifecycleSummary: data.lifecycleSummary,
     };
   },
 
@@ -436,12 +552,12 @@ export const nexusApi = {
     return data.response;
   },
 
-  createRecoveryPlan: (id: string, actionType?: RecoveryActionType, actor?: string) =>
+  createRecoveryPlan: (id: string, actionType?: RecoveryActionType, actor?: string, runbookId?: string) =>
     requestJson<{ recoveryPlan: RecoveryPlan; approval: ApprovalRecord }>(
       `/api/v1/incidents/${encodeURIComponent(id)}/recovery-plan`,
       {
         method: 'POST',
-        body: JSON.stringify({ actionType, actor }),
+        body: JSON.stringify({ actionType, actor, runbookId }),
       }
     ),
 
@@ -493,13 +609,160 @@ export const nexusApi = {
       simulateVerificationFailure?: boolean;
     }
   ) =>
-    requestJson<{ execution: ExecutionRecord; incidentStatus: IncidentStatus }>(
+    requestJson<{ execution: ExecutionRecord; incidentStatus: IncidentStatus; ticket?: ITTicket }>(
       `/api/v1/incidents/${encodeURIComponent(incidentId)}/execute`,
       {
         method: 'POST',
         body: JSON.stringify(payload),
       }
     ),
+
+  cancelExecution: (executionId: string, actor: string) =>
+    requestJson<{ execution: ExecutionRecord }>(`/api/v1/executions/${encodeURIComponent(executionId)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ actor }),
+    }),
+
+  rollbackExecution: (executionId: string, actor: string) =>
+    requestJson<{ execution: ExecutionRecord }>(`/api/v1/executions/${encodeURIComponent(executionId)}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ actor }),
+    }),
+
+  retryRecoveryPlan: (planId: string, actor: string) =>
+    requestJson<{ recoveryPlan: RecoveryPlan; approval: ApprovalRecord }>(
+      `/api/v1/recovery-plans/${encodeURIComponent(planId)}/retry`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ actor }),
+      }
+    ),
+
+  importSyntheticAlert: (payload: {
+    title: string;
+    description?: string;
+    affectedService: string;
+    category: IncidentCategory;
+    severity: IncidentSeverity;
+    diagnosticLogs?: string;
+    autoTriage?: boolean;
+    actor?: string;
+  }) =>
+    requestJson<{
+      incident: Incident;
+      log: DiagnosticLogRecord;
+      ticket: ITTicket;
+      triage: AITriageResult | null;
+    }>('/api/v1/alerts/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listTriage: (incidentId?: string) =>
+    requestJson<{ triageResults: AITriageResult[]; incidents: Incident[]; runbooks: RunbookRecord[] }>(
+      incidentId ? `/api/v1/triage?incidentId=${encodeURIComponent(incidentId)}` : '/api/v1/triage'
+    ),
+
+  runTriage: (incidentId: string, actor: string, useDemoFallback = false) =>
+    requestJson<{ triage: AITriageResult; ticket: ITTicket; engine: 'Gemini' | 'Demo Analyzer' }>(
+      `/api/v1/incidents/${encodeURIComponent(incidentId)}/triage`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ actor, useDemoFallback }),
+      }
+    ),
+
+  autoProcessTriage: (actor: string) =>
+    requestJson<{ processedCount: number; processed: { incidentId: string; triageId: string; ticketId: string }[] }>(
+      '/api/v1/triage/auto-process',
+      {
+        method: 'POST',
+        body: JSON.stringify({ actor }),
+      }
+    ),
+
+  listRunbooks: () => requestJson<{ runbooks: RunbookRecord[] }>('/api/v1/runbooks'),
+
+  createRunbook: (payload: Partial<RunbookRecord> & { actor?: string }) =>
+    requestJson<{ runbook: RunbookRecord }>('/api/v1/runbooks', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateRunbook: (id: string, payload: Partial<RunbookRecord> & { actor?: string }) =>
+    requestJson<{ runbook: RunbookRecord }>(`/api/v1/runbooks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  recommendRunbook: (incidentId: string) =>
+    requestJson<{ recommendation: RunbookRecommendation }>(
+      `/api/v1/incidents/${encodeURIComponent(incidentId)}/runbook-recommendation`
+    ),
+
+  listTickets: (params?: { status?: string; priority?: string; search?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
+    if (params?.priority && params.priority !== 'ALL') qs.set('priority', params.priority);
+    if (params?.search) qs.set('search', params.search);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<{ tickets: ITTicket[] }>(`/api/v1/tickets${suffix}`);
+  },
+
+  getTicket: (ticketId: string) =>
+    requestJson<{ ticket: ITTicket; bundle: IncidentDetailBundle | null }>(`/api/v1/tickets/${encodeURIComponent(ticketId)}`),
+
+  createTicket: (payload: {
+    title: string;
+    description: string;
+    affectedService: string;
+    category: IncidentCategory;
+    severity: IncidentSeverity;
+    priority?: TicketPriority;
+    assignedTeam?: string;
+    assignedOperator?: string;
+    diagnosticLogs?: string;
+    actor?: string;
+  }) =>
+    requestJson<{ ticket: ITTicket; incident: Incident }>('/api/v1/tickets', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateTicket: (
+    ticketId: string,
+    payload: {
+      priority?: TicketPriority;
+      assignedTeam?: string;
+      assignedOperator?: string;
+      status?: TicketStatus;
+      action?: 'ESCALATE' | 'REOPEN';
+      note?: string;
+      actor?: string;
+    }
+  ) =>
+    requestJson<{ ticket: ITTicket }>(`/api/v1/tickets/${encodeURIComponent(ticketId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  triggerLiveDemo: (actor: string) =>
+    requestJson<{ incident: Incident; log: DiagnosticLogRecord; ticket: ITTicket }>('/api/v1/demo/live-qbite-incident', {
+      method: 'POST',
+      body: JSON.stringify({ actor }),
+    }),
+
+  triggerSimulatedFault: (payload: {
+    faultType: SimulatedFaultType;
+    targetService: string;
+    actor?: string;
+  }) =>
+    requestJson<SimulatedFaultResult>('/api/v1/simulation/fault', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getScorecard: () => requestJson<{ scorecard: ScorecardMetrics }>('/api/v1/scorecard'),
 
   listAuditLogs: (params?: {
     incidentId?: string;

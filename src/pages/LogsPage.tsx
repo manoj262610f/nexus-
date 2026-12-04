@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { nexusApi } from '../services/api';
 import type { DiagnosticLogRecord, Incident } from '../types/nexus';
 import { formatTimestamp } from '../utils/format';
-import type { NavTab } from './OverviewPage';
+import type { NavTab } from '../types/nav';
 
 interface LogsPageProps {
   operatorName: string;

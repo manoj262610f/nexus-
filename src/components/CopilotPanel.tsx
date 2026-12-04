@@ -1,5 +1,5 @@
 import { AlertTriangle, Bot, Send, Shield, Sparkles } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { nexusApi } from '../services/api';
 import type { CopilotResponse } from '../types/nexus';
 
@@ -11,16 +11,23 @@ interface CopilotPanelProps {
 const SUGGESTED_QUESTIONS = [
   'Why is this incident classified at its current severity?',
   'Which log lines support the primary hypothesis?',
+  'What is the current health and latency of the affected QBite service?',
+  'Which runbook is recommended and are preconditions satisfied?',
+  'What is the linked IT ticket status, priority, and assigned team?',
   'What evidence is missing to confirm root cause?',
-  'What happens if we do not recover?',
-  'Why should an unnecessary restart be avoided?',
 ];
 
 export function CopilotPanel({ incidentId, hasReport }: CopilotPanelProps) {
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [history, setHistory] = useState<CopilotResponse[]>([]);
+  const [historyByIncident, setHistoryByIncident] = useState<Record<string, CopilotResponse[]>>({});
+
+  useEffect(() => {
+    setError(null);
+  }, [incidentId]);
+
+  const history = historyByIncident[incidentId] || [];
 
   const submitQuestion = async (q: string, useRuleFallback = false) => {
     const clean = q.trim();
@@ -29,7 +36,10 @@ export function CopilotPanel({ incidentId, hasReport }: CopilotPanelProps) {
     setError(null);
     try {
       const response = await nexusApi.askCopilot(incidentId, clean, useRuleFallback);
-      setHistory((prev) => [response, ...prev]);
+      setHistoryByIncident((prev) => ({
+        ...prev,
+        [incidentId]: [response, ...(prev[incidentId] || [])],
+      }));
       if (!useRuleFallback) setQuestion('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Copilot request failed.');
@@ -44,11 +54,11 @@ export function CopilotPanel({ incidentId, hasReport }: CopilotPanelProps) {
         <div>
           <div className="flex items-center gap-2 text-xs font-mono text-cyan-400">
             <Bot className="w-4 h-4" />
-            <span>NEXUS COPILOT · EVIDENCE-GROUNDED Q&amp;A</span>
+            <span>NEXUS COPILOT · MULTI-DOMAIN GROUNDED Q&amp;A</span>
           </div>
           <p className="text-xs text-slate-400 mt-1">
-            Ask questions grounded in <span className="font-mono text-slate-200">{incidentId}</span> metadata, logs, and{' '}
-            {hasReport ? 'the latest investigation report' : 'available incident records'}.
+            Ask questions grounded across <span className="font-mono text-slate-200">{incidentId}</span> metadata, logs,{' '}
+            {hasReport ? 'investigation report, ' : ''}QBite service telemetry, runbooks, and linked IT ticket state.
           </p>
         </div>
         <span className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-400">
@@ -87,7 +97,7 @@ export function CopilotPanel({ incidentId, hasReport }: CopilotPanelProps) {
           type="text"
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
-          placeholder={`Ask NEXUS Copilot about ${incidentId}...`}
+          placeholder={`Ask NEXUS Copilot about ${incidentId} (logs, services, runbooks, ticket)...`}
           className="flex-1 rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-500"
         />
         <button
@@ -108,8 +118,8 @@ export function CopilotPanel({ incidentId, hasReport }: CopilotPanelProps) {
           </div>
           <button
             type="button"
-            disabled={loading || question.trim().length < 3}
-            onClick={() => void submitQuestion(question || SUGGESTED_QUESTIONS[0], true)}
+            disabled={loading}
+            onClick={() => void submitQuestion(question.trim().length >= 3 ? question : SUGGESTED_QUESTIONS[0], true)}
             className="px-2.5 py-1.5 rounded border border-slate-600 bg-[#070B14] hover:bg-slate-800 text-slate-200 text-[11px] whitespace-nowrap shrink-0"
           >
             Run Rule-Based Fallback
@@ -119,7 +129,7 @@ export function CopilotPanel({ incidentId, hasReport }: CopilotPanelProps) {
 
       {/* Grounded Answers */}
       {history.length > 0 && (
-        <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
+        <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
           {history.map((item, idx) => (
             <div key={`${item.answeredAt}-${idx}`} className="rounded-lg border border-slate-800 bg-[#070B14] p-3.5 space-y-2 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -134,6 +144,18 @@ export function CopilotPanel({ incidentId, hasReport }: CopilotPanelProps) {
                 </span>
               </div>
               <p className="text-slate-200 leading-relaxed">{item.answer}</p>
+              {item.contextDomainsUsed && item.contextDomainsUsed.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono text-slate-400">
+                  <span className="text-slate-300">Domains:</span>
+                  <span>{item.contextDomainsUsed.join(' · ')}</span>
+                </div>
+              )}
+              {item.evidenceReferences && item.evidenceReferences.length > 0 && (
+                <div className="text-[11px] font-mono text-cyan-300/80">
+                  <span className="text-slate-400">Refs: </span>
+                  {item.evidenceReferences.join(', ')}
+                </div>
+              )}
               {item.groundedFacts.length > 0 && (
                 <div className="pt-1 border-t border-slate-800/80 text-[11px] text-slate-400">
                   <span className="text-slate-300 font-medium">Grounded facts: </span>

@@ -35,6 +35,10 @@ export const RECOVERY_ACTION_TYPES: RecoveryActionType[] = [
   'SIMULATED_WORKLOAD_THROTTLE',
   'SIMULATED_CACHE_CLEAR',
   'SIMULATED_CONNECTION_RETRY',
+  'SIMULATED_KITCHEN_RESYNC',
+  'SIMULATED_MENU_SYNC_REFRESH',
+  'SIMULATED_NOTIFICATION_RETRY',
+  'SIMULATED_LATENCY_MITIGATION',
   'SIMULATED_HEALTH_CHECK',
   'SIMULATED_AVAILABILITY_VERIFY',
   'SIMULATED_MONITOR_ONLY',
@@ -106,6 +110,15 @@ function sanitizeTelemetry(raw: unknown): SyntheticTelemetrySnapshot | null {
   if (typeof t.memoryPercent === 'number' && Number.isFinite(t.memoryPercent)) {
     out.memoryPercent = Math.max(0, Math.min(100, Math.round(t.memoryPercent)));
   }
+  if (typeof t.responseTimeMs === 'number' && Number.isFinite(t.responseTimeMs)) {
+    out.responseTimeMs = Math.max(0, Math.round(t.responseTimeMs));
+  }
+  if (typeof t.errorRatePercent === 'number' && Number.isFinite(t.errorRatePercent)) {
+    out.errorRatePercent = Math.max(0, Math.min(100, Number(t.errorRatePercent.toFixed(2))));
+  }
+  if (typeof t.requestCount === 'number' && Number.isFinite(t.requestCount)) {
+    out.requestCount = Math.max(0, Math.round(t.requestCount));
+  }
   if (typeof t.latencyStatus === 'string' && t.latencyStatus.trim()) {
     out.latencyStatus = cleanString(t.latencyStatus, 80);
   }
@@ -114,6 +127,9 @@ function sanitizeTelemetry(raw: unknown): SyntheticTelemetrySnapshot | null {
   }
   if (typeof t.paymentConnectivity === 'string' && t.paymentConnectivity.trim()) {
     out.paymentConnectivity = cleanString(t.paymentConnectivity, 80);
+  }
+  if (typeof t.syncState === 'string' && t.syncState.trim()) {
+    out.syncState = cleanString(t.syncState, 80);
   }
   if (typeof t.note === 'string' && t.note.trim()) {
     out.note = cleanString(t.note, 200);
@@ -142,9 +158,9 @@ export function validateCreateIncidentBody(body: Record<string, unknown>): {
   const description = cleanString(body.description, 2000);
   const category = String(body.category || '').toUpperCase() as IncidentCategory;
   const severity = String(body.severity || '').toUpperCase() as IncidentSeverity;
-  const affectedApplication = cleanString(body.affectedApplication, 120) || 'NEXUS MART E-Commerce Platform';
+  const affectedApplication = cleanString(body.affectedApplication, 120) || 'QBite – SVCE Smart Cafe';
   const affectedService = cleanString(body.affectedService, 120);
-  const environment = cleanString(body.environment, 60) || 'demo-staging';
+  const environment = cleanString(body.environment, 60) || 'qbite-simulation';
   const source = cleanString(body.source, 100) || 'Custom Incident Builder';
   const reporter = cleanString(body.reporter, 100) || 'Alex Rivera (Demo SRE Lead)';
   const diagnosticLogs = typeof body.diagnosticLogs === 'string' ? body.diagnosticLogs.slice(0, 100_000) : '';

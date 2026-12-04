@@ -1,12 +1,18 @@
 import {
   AlertTriangle,
+  Ban,
+  BookOpen,
   CheckCircle2,
+  FileCheck2,
   Lock,
   Play,
   Plus,
+  RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Terminal,
+  Ticket as TicketIcon,
   XCircle,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -15,11 +21,24 @@ import type {
   ApprovalRecord,
   ExecutionRecord,
   Incident,
+  IncidentLifecycleSummary,
   RecoveryActionType,
   RecoveryPlan,
+  RunbookRecommendation,
 } from '../types/nexus';
 import type { NavTab } from '../types/nav';
 import { formatTimestamp, severityTextClass, verificationOutcomeTextClass } from '../utils/format';
+
+const LIFECYCLE_STAGES = [
+  'DETECT',
+  'TRIAGE',
+  'INVESTIGATE',
+  'PLAN',
+  'APPROVAL',
+  'EXECUTE',
+  'VERIFY',
+  'REPORT',
+] as const;
 
 interface RecoveryCenterPageProps {
   operatorName: string;
@@ -31,9 +50,13 @@ interface RecoveryCenterPageProps {
 }
 
 const ACTION_OPTIONS: { value: RecoveryActionType; label: string }[] = [
+  { value: 'SIMULATED_CONNECTION_RETRY', label: 'Simulated Connection Pool Reset & Retry' },
+  { value: 'SIMULATED_KITCHEN_RESYNC', label: 'Simulated Kitchen Queue Resynchronization' },
+  { value: 'SIMULATED_MENU_SYNC_REFRESH', label: 'Simulated Admin-to-Student Menu Cache Refresh' },
+  { value: 'SIMULATED_NOTIFICATION_RETRY', label: 'Simulated Notification Worker Retry & DLQ Replay' },
+  { value: 'SIMULATED_LATENCY_MITIGATION', label: 'Simulated API & Portal Latency Mitigation' },
   { value: 'SIMULATED_RESTART', label: 'Simulated Application Service Restart' },
   { value: 'SIMULATED_WORKLOAD_THROTTLE', label: 'Simulated Workload Throttling & Concurrency Cap' },
-  { value: 'SIMULATED_CONNECTION_RETRY', label: 'Simulated Connection Pool Reset & Retry' },
   { value: 'SIMULATED_CACHE_CLEAR', label: 'Simulated Cache Clearing' },
   { value: 'SIMULATED_MONITOR_ONLY', label: 'Simulated Observation & Safe Closure (No Restart)' },
   { value: 'SIMULATED_AVAILABILITY_VERIFY', label: 'Simulated Availability Verification' },
@@ -55,11 +78,13 @@ export function RecoveryCenterPage({
   const [rankedByIncident, setRankedByIncident] = useState<Record<string, RankedRecoveryOptionDto[]>>({});
   const [loading, setLoading] = useState(true);
 
-  const [newActionType, setNewActionType] = useState<RecoveryActionType>('SIMULATED_RESTART');
+  const [newActionType, setNewActionType] = useState<RecoveryActionType>('SIMULATED_CONNECTION_RETRY');
   const [generating, setGenerating] = useState(false);
   const [executingPlanId, setExecutingPlanId] = useState<string | null>(null);
   const [executionStepHint, setExecutionStepHint] = useState<string>('');
   const [simulateFailure, setSimulateFailure] = useState(false);
+  const [lifecycleSummary, setLifecycleSummary] = useState<IncidentLifecycleSummary | null>(null);
+  const [runbookRec, setRunbookRec] = useState<RunbookRecommendation | null>(null);
 
   const targetIncidentId = selectedIncidentId || incidents[0]?.id || '';
 
@@ -92,6 +117,21 @@ export function RecoveryCenterPage({
       setNewActionType(ranked[0].actionType);
     }
   }, [targetIncidentId, rankedByIncident]);
+
+  useEffect(() => {
+    if (!targetIncidentId) {
+      setLifecycleSummary(null);
+      setRunbookRec(null);
+      return;
+    }
+    Promise.all([
+      nexusApi.getAnalysis(targetIncidentId).catch(() => null),
+      nexusApi.recommendRunbook(targetIncidentId).catch(() => null),
+    ]).then(([analysisRes, recRes]) => {
+      setLifecycleSummary(analysisRes?.lifecycleSummary ?? null);
+      setRunbookRec(recRes?.recommendation ?? null);
+    });
+  }, [targetIncidentId, plans.length, executions.length]);
 
   const handleGeneratePlan = async (overrideAction?: RecoveryActionType) => {
     if (!targetIncidentId) return;
@@ -140,6 +180,52 @@ export function RecoveryCenterPage({
     }
   };
 
+  const handleCancelExecution = async (executionId: string) => {
+    setExecutingPlanId(executionId);
+    try {
+      await nexusApi.cancelExecution(executionId, operatorName);
+      onToast('warning', `Cancelled Execution ${executionId}`, 'Returned incident & ticket to INVESTIGATING.');
+      await loadCenter();
+      onDataChanged();
+    } catch (err) {
+      onToast('error', 'Cancel failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setExecutingPlanId(null);
+    }
+  };
+
+  const handleRollbackExecution = async (executionId: string) => {
+    setExecutingPlanId(executionId);
+    try {
+      await nexusApi.rollbackExecution(executionId, operatorName);
+      onToast('warning', `Rolled Back ${executionId}`, 'Rollback steps applied and ticket escalated.');
+      await loadCenter();
+      onDataChanged();
+    } catch (err) {
+      onToast('error', 'Rollback failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setExecutingPlanId(null);
+    }
+  };
+
+  const handleRetryPlan = async (planId: string) => {
+    setExecutingPlanId(planId);
+    try {
+      const res = await nexusApi.retryRecoveryPlan(planId, operatorName);
+      onToast(
+        'info',
+        `Queued Retry Plan ${res.recoveryPlan.id}`,
+        `Fresh approval ${res.approval.id} created for operator sign-off.`
+      );
+      await loadCenter();
+      onDataChanged();
+    } catch (err) {
+      onToast('error', 'Retry failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setExecutingPlanId(null);
+    }
+  };
+
   const incidentMap = new Map(incidents.map((i) => [i.id, i]));
   const rankedOptions = rankedByIncident[targetIncidentId] || [];
 
@@ -151,13 +237,13 @@ export function RecoveryCenterPage({
           <div>
             <div className="flex items-center gap-2 text-xs font-mono text-cyan-400">
               <ShieldCheck className="w-4 h-4" />
-              <span>NEXUS RECOVERY ORCHESTRATOR · SIMULATED EXECUTION ENVIRONMENT</span>
+              <span>RUNBOOK EXECUTION CENTER · APPROVAL-GATED SIMULATION ENGINE</span>
             </div>
             <h2 className="text-lg font-semibold text-white mt-1">
-              Ranked Recovery Planning, Execution &amp; Independent Verification
+              Runbook Execution, Step Telemetry &amp; Before/After Verification
             </h2>
             <p className="text-xs text-slate-400">
-              All recovery options are tailored per incident and run strictly in simulated mode after server-verified human approval.
+              Executes library runbook steps under mandatory human approval with step-level progress, rollback, retry, and verification.
             </p>
           </div>
 
@@ -213,19 +299,57 @@ export function RecoveryCenterPage({
             </button>
           </div>
         </div>
+
+        {/* Lifecycle Progress Strip + Precondition Banner */}
+        {targetIncidentId && lifecycleSummary && (
+          <div className="pt-3 border-t border-slate-800/80 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-slate-400">
+                LIFECYCLE STAGE ({targetIncidentId}): <span className="text-cyan-300">{lifecycleSummary.currentStage}</span>
+              </span>
+              {runbookRec && (
+                <span className={runbookRec.preconditionsSatisfied ? 'font-mono text-emerald-400' : 'font-mono text-amber-300'}>
+                  {runbookRec.preconditionsSatisfied
+                    ? `Preconditions Satisfied (${runbookRec.selectedRunbookId || 'Runbook Ready'})`
+                    : runbookRec.blockedReason || 'Diagnostic logs required before execution'}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5 font-mono text-[10px]">
+              {LIFECYCLE_STAGES.map((stg) => {
+                const done = lifecycleSummary.completedStages.includes(stg);
+                const current = lifecycleSummary.currentStage === stg;
+                return (
+                  <div
+                    key={stg}
+                    className={`rounded border px-2 py-1 text-center ${
+                      done
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                        : current
+                          ? 'border-cyan-500/50 bg-cyan-500/10 text-cyan-200'
+                          : 'border-slate-800 bg-[#070B14] text-slate-500'
+                    }`}
+                  >
+                    {stg}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Ranked Recovery Recommendations for Selected Incident */}
+      {/* Ranked Recovery Recommendations */}
       {rankedOptions.length > 0 && (
         <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-cyan-400" />
+              <Sparkles className="w-4 h-4 text-violet-400" />
               <h3 className="text-sm font-semibold text-white">
                 Ranked Recovery Options for {targetIncidentId}
               </h3>
             </div>
-            <span className="text-[11px] font-mono text-slate-400">CONTEXT-TAILORED RECOMMENDATIONS</span>
+            <span className="text-[11px] font-mono text-slate-400">PRECONDITIONS · RISKS · ROLLBACK</span>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -233,9 +357,7 @@ export function RecoveryCenterPage({
               <div
                 key={opt.actionType}
                 className={`rounded-lg border p-4 flex flex-col justify-between gap-3 text-xs ${
-                  opt.rank === 1
-                    ? 'border-cyan-500/40 bg-[#070B14]'
-                    : 'border-slate-800 bg-[#070B14]'
+                  opt.rank === 1 ? 'border-cyan-500/40 bg-[#070B14]' : 'border-slate-800 bg-[#070B14]'
                 }`}
               >
                 <div className="space-y-2">
@@ -247,6 +369,11 @@ export function RecoveryCenterPage({
                   <p className="text-slate-300">{opt.suitabilityReason}</p>
                   <p className="text-emerald-300/90 text-[11px]">Expected: {opt.expectedOutcome}</p>
                   <div className="pt-1 border-t border-slate-800 text-[11px] text-slate-400 space-y-1">
+                    {opt.preconditions?.[0] && (
+                      <p>
+                        <span className="text-slate-300">Precondition:</span> {opt.preconditions[0]}
+                      </p>
+                    )}
                     <p>
                       <span className="text-slate-300">Verify:</span> {opt.verificationCriteria[0]}
                     </p>
@@ -270,7 +397,7 @@ export function RecoveryCenterPage({
         </div>
       )}
 
-      {/* Recovery Plans, Guardrails & Independent Verification */}
+      {/* Recovery Plans, Guardrails & Before/After Verification */}
       <div className="space-y-4">
         <h3 className="text-sm font-semibold text-white">Recovery Plans &amp; Simulated Execution Engine</h3>
         {loading ? (
@@ -295,12 +422,23 @@ export function RecoveryCenterPage({
                         <span className="font-mono text-cyan-400">{plan.id}</span>
                         <span>·</span>
                         <span className="font-mono text-slate-200">{plan.incidentId}</span>
+                        {plan.runbookId && (
+                          <>
+                            <span>·</span>
+                            <span className="inline-flex items-center gap-1 font-mono text-violet-300">
+                              <BookOpen className="w-3 h-3" />
+                              {plan.runbookId}
+                            </span>
+                          </>
+                        )}
                         <span>·</span>
                         <span className={severityTextClass(plan.riskLevel)}>Risk: {plan.riskLevel}</span>
                         <span>·</span>
                         <span className="font-mono text-slate-300">SIMULATED ONLY</span>
                       </div>
-                      <h4 className="text-base font-semibold text-white">{plan.actionName}</h4>
+                      <h4 className="text-base font-semibold text-white">
+                        {plan.runbookName ? `${plan.actionName} (${plan.runbookName})` : plan.actionName}
+                      </h4>
                       {inc && <p className="text-xs text-slate-400">{inc.title}</p>}
                     </div>
 
@@ -308,7 +446,9 @@ export function RecoveryCenterPage({
                       <span
                         className={`text-xs font-mono px-2.5 py-1 rounded border ${
                           execution
-                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                            ? execution.status === 'SUCCESS'
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                              : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
                             : isApproved
                               ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
                               : approval?.status === 'REJECTED'
@@ -316,7 +456,7 @@ export function RecoveryCenterPage({
                                 : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
                         }`}
                       >
-                        {execution ? `EXECUTED (${execution.status})` : `APPROVAL: ${approval?.status || 'NONE'}`}
+                        {execution ? `EXECUTION: ${execution.status}` : `APPROVAL: ${approval?.status || 'NONE'}`}
                       </span>
 
                       {!isApproved && !execution && (
@@ -345,9 +485,44 @@ export function RecoveryCenterPage({
                             {executingPlanId === plan.id
                               ? executionStepHint || 'Simulating...'
                               : isApproved
-                                ? 'Execute Simulated Recovery'
+                                ? 'Execute Simulated Runbook'
                                 : 'Test Approval Guardrail'}
                           </span>
+                        </button>
+                      )}
+
+                      {execution && execution.status !== 'CANCELLED' && execution.status !== 'ROLLED_BACK' && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={executingPlanId === execution.id}
+                            onClick={() => void handleCancelExecution(execution.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-xs text-slate-300"
+                          >
+                            <Ban className="w-3.5 h-3.5 text-amber-400" />
+                            <span>Cancel</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={executingPlanId === execution.id}
+                            onClick={() => void handleRollbackExecution(execution.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-xs text-rose-200"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Rollback</span>
+                          </button>
+                        </>
+                      )}
+
+                      {execution && execution.status !== 'SUCCESS' && (
+                        <button
+                          type="button"
+                          disabled={executingPlanId === plan.id}
+                          onClick={() => void handleRetryPlan(plan.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-xs text-cyan-200"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Safe Retry</span>
                         </button>
                       )}
                     </div>
@@ -377,9 +552,9 @@ export function RecoveryCenterPage({
                     </div>
 
                     <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3.5 space-y-2">
-                      <p className="font-semibold text-slate-200">Pre-Checks &amp; Post-Checks</p>
+                      <p className="font-semibold text-slate-200">Pre-Checks &amp; Verification Criteria</p>
                       <div>
-                        <span className="text-slate-400">Pre-checks:</span>
+                        <span className="text-slate-400">Preconditions:</span>
                         <ul className="list-disc pl-4 text-slate-300 mt-0.5 space-y-0.5">
                           {plan.preChecks.map((c, i) => (
                             <li key={i}>{c}</li>
@@ -387,7 +562,7 @@ export function RecoveryCenterPage({
                         </ul>
                       </div>
                       <div>
-                        <span className="text-slate-400">Post-checks:</span>
+                        <span className="text-slate-400">Verification Criteria:</span>
                         <ul className="list-disc pl-4 text-slate-300 mt-0.5 space-y-0.5">
                           {plan.postChecks.map((c, i) => (
                             <li key={i}>{c}</li>
@@ -397,7 +572,7 @@ export function RecoveryCenterPage({
                     </div>
                   </div>
 
-                  {/* Independent Verification & Execution Timeline */}
+                  {/* Independent Verification & Before/After Telemetry Comparison */}
                   {execution && (
                     <div className="rounded-lg border border-slate-700/80 bg-[#070B14] p-4 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -442,6 +617,67 @@ export function RecoveryCenterPage({
                         </div>
                       </div>
 
+                      {/* Granular Runbook Step Results */}
+                      {execution.stepResults && execution.stepResults.length > 0 && (
+                        <div className="space-y-1.5">
+                          <span className="text-[11px] font-medium text-slate-400 block">
+                            Runbook Execution Steps ({execution.stepResults.length})
+                          </span>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+                            {execution.stepResults.map((st) => (
+                              <div key={st.order} className="rounded border border-slate-800 bg-[#0B1220] p-2.5 space-y-1">
+                                <div className="flex items-center justify-between gap-2 font-mono text-[11px]">
+                                  <span className="text-cyan-400">Step {st.order}: {st.title}</span>
+                                  <span
+                                    className={
+                                      st.status === 'COMPLETED'
+                                        ? 'text-emerald-400'
+                                        : st.status === 'FAILED' || st.status === 'ROLLED_BACK'
+                                          ? 'text-rose-400'
+                                          : 'text-amber-300'
+                                    }
+                                  >
+                                    {st.status}
+                                  </span>
+                                </div>
+                                <p className="text-slate-300 text-[11px]">{st.resultSummary}</p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Before vs After Telemetry Comparison Bar */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded border border-slate-800 bg-[#0B1220] p-3 text-xs font-mono tabular-nums">
+                        <div>
+                          <span className="font-sans text-[11px] text-slate-400 block">HTTP Status (Before → After)</span>
+                          <span className="text-slate-200">
+                            HTTP {execution.verification.beforeHttpCode ?? '—'} →{' '}
+                            <span className={execution.verification.passed ? 'text-emerald-400' : 'text-rose-400'}>
+                              HTTP {execution.verification.afterHttpCode ?? '—'}
+                            </span>
+                          </span>
+                        </div>
+                        <div>
+                          <span className="font-sans text-[11px] text-slate-400 block">Response Time (Before → After)</span>
+                          <span className="text-slate-200">
+                            {execution.verification.beforeResponseTimeMs ?? '—'}ms →{' '}
+                            <span className={execution.verification.passed ? 'text-emerald-400' : 'text-amber-300'}>
+                              {execution.verification.afterResponseTimeMs ?? '—'}ms
+                            </span>
+                          </span>
+                        </div>
+                        <div>
+                          <span className="font-sans text-[11px] text-slate-400 block">Error Rate (Before → After)</span>
+                          <span className="text-slate-200">
+                            {execution.verification.beforeErrorRate ?? '—'}% →{' '}
+                            <span className={execution.verification.passed ? 'text-emerald-400' : 'text-rose-400'}>
+                              {execution.verification.afterErrorRate ?? '—'}%
+                            </span>
+                          </span>
+                        </div>
+                      </div>
+
                       <div className="space-y-1">
                         <p className="text-[11px] font-medium text-slate-400 flex items-center gap-1.5">
                           <Terminal className="w-3.5 h-3.5" />
@@ -467,6 +703,38 @@ export function RecoveryCenterPage({
                               <span className="break-words">{l.message}</span>
                             </div>
                           ))}
+                        </div>
+                      </div>
+
+                      {/* Post-Recovery Verification & Closure Report */}
+                      <div className="rounded border border-slate-800 bg-[#0B1220] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-1.5 font-semibold text-white">
+                            <FileCheck2 className="w-3.5 h-3.5 text-cyan-400" />
+                            <span>Post-Recovery Closure Report · {plan.incidentId}</span>
+                          </div>
+                          <p className="text-slate-400">
+                            Approval {approval?.id || '—'} ({approval?.decidedBy || 'Reviewer'}) → Runbook{' '}
+                            {plan.runbookId || plan.actionType} → Verification{' '}
+                            {execution.verification.passed ? 'PASSED' : 'FAILED'}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onNavigate('root-cause', plan.incidentId)}
+                            className="px-2.5 py-1.5 rounded border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-slate-200"
+                          >
+                            RCA Timeline
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onNavigate('tickets', plan.incidentId)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-200"
+                          >
+                            <TicketIcon className="w-3 h-3" />
+                            <span>View Ticket</span>
+                          </button>
                         </div>
                       </div>
                     </div>

@@ -2,13 +2,23 @@ import type {
   ApprovalRecord,
   AuditEventType,
   AuditLogRecord,
+  CascadingFailureLink,
   DashboardSummary,
   DiagnosticLogRecord,
   HealthCheckReport,
   Incident,
+  IncidentCategory,
+  IncidentLifecycleSummary,
   IncidentSeverity,
+  IncidentTimelineEvent,
+  QBiteIntegrationMode,
   RecoveryActionType,
+  RelatedIncidentMatch,
+  RootCauseCorrelation,
+  SimulatedFaultType,
   SimulationEnvironmentMode,
+  SymptomCauseLink,
+  SyntheticTelemetrySnapshot,
 } from '../../src/types/nexus';
 import {
   apiSuccessResponse,
@@ -25,7 +35,19 @@ import {
   validateCreateIncidentBody,
 } from '../middleware/validation';
 import { runCopilotQuestion } from '../services/copilot';
-import { GeminiInvestigationError, runGeminiInvestigation } from '../services/gemini';
+import {
+  buildSymptomCauseLinksFromReport,
+  ensureCompleteInvestigationRecord,
+  GeminiInvestigationError,
+  runGeminiInvestigation,
+} from '../services/gemini';
+import {
+  buildIntegrationStatusReport,
+  hasRealQBiteConfiguration,
+  QBITE_INTEGRATION_NOTICE,
+  QBiteLiveAdapter,
+  QBiteSimulationAdapter,
+} from '../services/integration-adapter';
 import { analyzeDiagnosticLogs } from '../services/log-analyzer';
 import {
   executeSimulatedRecoveryAndVerify,
@@ -34,9 +56,18 @@ import {
   type RankedRecoveryOption,
   validateExecutionAuthorization,
 } from '../services/recovery-engine';
-import { computeEnterpriseSnapshot, NEXUS_MART_SCENARIOS } from '../services/seed';
+import { recommendRunbooksForIncident } from '../services/runbook-engine';
+import {
+  ALL_SCENARIOS,
+  computeEnterpriseSnapshot,
+  NEXUS_MART_TOPOLOGY,
+  QBITE_SCENARIOS,
+  QBITE_TOPOLOGY,
+} from '../services/seed';
 import type { StorageAdapter } from '../services/storage';
+import { createTicketForIncident, generateResolutionNotes } from '../services/ticket-engine';
 import type { WorkerEnv } from '../types/env';
+import { ensureTicketSynced } from './ps21';
 
 const DEFAULT_DEMO_OPERATOR = 'Alex Rivera (Demo SRE Lead)';
 
@@ -128,18 +159,22 @@ export async function handleHealth(storage: StorageAdapter, env: WorkerEnv, runt
 }
 
 export async function handleEnterpriseSnapshot(storage: StorageAdapter): Promise<Response> {
-  const [environmentMode, incidents, executions, auditLogs] = await Promise.all([
+  const [environmentMode, integrationMode, incidents, executions, auditLogs, logs] = await Promise.all([
     storage.getEnvironmentMode(),
+    storage.getIntegrationMode(),
     storage.listIncidents(),
     storage.listExecutions(),
     storage.listAuditLogs(),
+    storage.listLogs(),
   ]);
 
   const enterprise = computeEnterpriseSnapshot({
     environmentMode,
+    integrationMode,
     incidents,
     executions,
     auditLogs,
+    logs,
   });
 
   return jsonResponse({ enterprise });
@@ -160,21 +195,25 @@ export async function handleSetEnvironmentMode(storage: StorageAdapter, request:
     storage,
     'ENVIRONMENT_MODE_CHANGED',
     actor,
-    `Switched NEXUS MART simulated environment mode to ${updatedMode}.`,
+    `Switched QBite simulated environment mode to ${updatedMode}.`,
     null,
     { mode: updatedMode }
   );
 
-  const [incidents, executions, auditLogs] = await Promise.all([
+  const [integrationMode, incidents, executions, auditLogs, logs] = await Promise.all([
+    storage.getIntegrationMode(),
     storage.listIncidents(),
     storage.listExecutions(),
     storage.listAuditLogs(),
+    storage.listLogs(),
   ]);
   const enterprise = computeEnterpriseSnapshot({
     environmentMode: updatedMode,
+    integrationMode,
     incidents,
     executions,
     auditLogs,
+    logs,
   });
 
   return jsonResponse({ environmentMode: updatedMode, enterprise });
@@ -184,10 +223,20 @@ export async function handleListScenarios(storage: StorageAdapter): Promise<Resp
   const incidents = await storage.listIncidents();
   const incMap = new Map(incidents.map((i) => [i.id, i]));
   return jsonResponse({
-    scenarios: NEXUS_MART_SCENARIOS.map((s) => ({
-      ...s,
-      incident: incMap.get(s.incidentId) || null,
-    })),
+    scenarios: ALL_SCENARIOS.map((s) => {
+      const linked = incMap.get(s.incidentId) || null;
+      const injectionStatus =
+        !linked || linked.status === 'RESOLVED' || linked.status === 'CLOSED'
+          ? linked?.resolvedAt
+            ? 'RECOVERED'
+            : 'IDLE'
+          : 'INJECTED';
+      return {
+        ...s,
+        injectionStatus,
+        incident: linked,
+      };
+    }),
   });
 }
 
@@ -197,7 +246,7 @@ export async function handleResetScenario(
   request: Request
 ): Promise<Response> {
   const normalizedId = cleanString(scenarioId, 40).toUpperCase();
-  const known = NEXUS_MART_SCENARIOS.some((s) => s.incidentId === normalizedId);
+  const known = ALL_SCENARIOS.some((s) => s.incidentId === normalizedId);
   if (!known) {
     return errorResponse(`Demo scenario ${normalizedId} not found.`, 404, 'NOT_FOUND');
   }
@@ -210,18 +259,22 @@ export async function handleResetScenario(
     return errorResponse(`Unable to reset scenario ${normalizedId}.`, 404, 'NOT_FOUND');
   }
 
-  const [environmentMode, incidents, executions, auditLogs] = await Promise.all([
+  const [environmentMode, integrationMode, incidents, executions, auditLogs, logs] = await Promise.all([
     storage.getEnvironmentMode(),
+    storage.getIntegrationMode(),
     storage.listIncidents(),
     storage.listExecutions(),
     storage.listAuditLogs(),
+    storage.listLogs(),
   ]);
 
   const enterprise = computeEnterpriseSnapshot({
     environmentMode,
+    integrationMode,
     incidents,
     executions,
     auditLogs,
+    logs,
   });
 
   return jsonResponse({
@@ -232,15 +285,263 @@ export async function handleResetScenario(
   });
 }
 
-export async function handleDashboardSummary(storage: StorageAdapter, env: WorkerEnv): Promise<Response> {
-  const [incidents, investigations, approvals, executions, auditLogs, environmentMode] = await Promise.all([
+export async function handleInjectQBiteScenario(
+  storage: StorageAdapter,
+  scenarioId: string,
+  request: Request
+): Promise<Response> {
+  const normalizedId = cleanString(scenarioId, 40).toUpperCase();
+  const sc = QBITE_SCENARIOS.find((s) => s.incidentId === normalizedId);
+  if (!sc) {
+    return errorResponse(`QBite injection scenario ${normalizedId} not found.`, 404, 'NOT_FOUND');
+  }
+
+  const body = (await parseJsonBody(request)) || {};
+  const actor = cleanString(body.actor, 100) || DEFAULT_DEMO_OPERATOR;
+
+  const result = await storage.injectQBiteScenario(normalizedId, actor);
+  if (!result.ok || !result.incident) {
+    return errorResponse(`Unable to inject QBite scenario ${normalizedId}.`, 500, 'INJECTION_FAILED');
+  }
+
+  const [environmentMode, integrationMode, incidents, executions, auditLogs, logs] = await Promise.all([
+    storage.getEnvironmentMode(),
+    storage.getIntegrationMode(),
     storage.listIncidents(),
-    storage.listInvestigations(),
-    storage.listApprovals(),
     storage.listExecutions(),
     storage.listAuditLogs(),
-    storage.getEnvironmentMode(),
+    storage.listLogs(),
   ]);
+
+  const enterprise = computeEnterpriseSnapshot({
+    environmentMode,
+    integrationMode,
+    incidents,
+    executions,
+    auditLogs,
+    logs,
+  });
+
+  return jsonResponse({
+    ok: true,
+    incident: result.incident,
+    scenario: sc,
+    enterprise,
+    message: `Injected QBite scenario ${normalizedId} (${sc.name}) into simulated service ${sc.service}.`,
+  });
+}
+
+export async function handleResetQBiteScenario(
+  storage: StorageAdapter,
+  scenarioId: string,
+  request: Request
+): Promise<Response> {
+  const normalizedId = cleanString(scenarioId, 40).toUpperCase();
+  const sc = QBITE_SCENARIOS.find((s) => s.incidentId === normalizedId);
+  if (!sc) {
+    return errorResponse(`QBite scenario ${normalizedId} not found.`, 404, 'NOT_FOUND');
+  }
+
+  const body = (await parseJsonBody(request)) || {};
+  const actor = cleanString(body.actor, 100) || DEFAULT_DEMO_OPERATOR;
+  const result = await storage.resetQBiteScenario(normalizedId, actor);
+
+  const [environmentMode, integrationMode, incidents, executions, auditLogs, logs] = await Promise.all([
+    storage.getEnvironmentMode(),
+    storage.getIntegrationMode(),
+    storage.listIncidents(),
+    storage.listExecutions(),
+    storage.listAuditLogs(),
+    storage.listLogs(),
+  ]);
+
+  const enterprise = computeEnterpriseSnapshot({
+    environmentMode,
+    integrationMode,
+    incidents,
+    executions,
+    auditLogs,
+    logs,
+  });
+
+  return jsonResponse({
+    ok: true,
+    incident: result.incident,
+    enterprise,
+    message: `Reset QBite scenario ${normalizedId} to clean healthy simulation state.`,
+  });
+}
+
+export async function handleResetAllQBite(storage: StorageAdapter, request: Request): Promise<Response> {
+  const body = (await parseJsonBody(request)) || {};
+  const actor = cleanString(body.actor, 100) || DEFAULT_DEMO_OPERATOR;
+  await storage.resetAllQBiteScenarios(actor);
+
+  const [environmentMode, integrationMode, incidents, executions, auditLogs, logs] = await Promise.all([
+    storage.getEnvironmentMode(),
+    storage.getIntegrationMode(),
+    storage.listIncidents(),
+    storage.listExecutions(),
+    storage.listAuditLogs(),
+    storage.listLogs(),
+  ]);
+
+  const enterprise = computeEnterpriseSnapshot({
+    environmentMode,
+    integrationMode,
+    incidents,
+    executions,
+    auditLogs,
+    logs,
+  });
+
+  return jsonResponse({
+    ok: true,
+    enterprise,
+    message: 'Reset all 6 QBite simulation scenarios to healthy baseline.',
+  });
+}
+
+export async function handleGetIntegrationStatus(storage: StorageAdapter, env: WorkerEnv): Promise<Response> {
+  const [activeMode, lastTestResult] = await Promise.all([
+    storage.getIntegrationMode(),
+    storage.getLastIntegrationTest(),
+  ]);
+  const status = buildIntegrationStatusReport({ activeMode, env, lastTestResult });
+  return jsonResponse({ integration: status });
+}
+
+export async function handleSetIntegrationMode(
+  storage: StorageAdapter,
+  env: WorkerEnv,
+  request: Request
+): Promise<Response> {
+  const body = await parseJsonBody(request);
+  if (!body) return errorResponse('Invalid JSON request body.', 400);
+
+  const requested = String(body.mode || '').toUpperCase() as QBiteIntegrationMode;
+  if (requested !== 'SIMULATION' && requested !== 'REAL_QBITE') {
+    return errorResponse('Invalid integration mode. Allowed: SIMULATION, REAL_QBITE.', 400);
+  }
+  const actor = cleanString(body.actor, 100) || DEFAULT_DEMO_OPERATOR;
+
+  if (requested === 'REAL_QBITE' && !hasRealQBiteConfiguration(env)) {
+    const lastTestResult = await storage.getLastIntegrationTest();
+    const status = buildIntegrationStatusReport({
+      activeMode: 'SIMULATION',
+      env,
+      lastTestResult,
+    });
+    await appendAudit(
+      storage,
+      'INTEGRATION_MODE_CHANGED',
+      actor,
+      'Attempted switch to REAL QBITE MODE blocked: live QBite API & Firebase connectors are not configured yet.',
+      null,
+      { requestedMode: 'REAL_QBITE', activeMode: 'SIMULATION', connected: false }
+    );
+    return jsonResponse(
+      {
+        switched: false,
+        activeMode: 'SIMULATION',
+        message: `Real QBite integration is NOT connected yet. Remaining in SIMULATION MODE. (${QBITE_INTEGRATION_NOTICE})`,
+        integration: status,
+      },
+      200
+    );
+  }
+
+  const mode = await storage.setIntegrationMode(requested);
+  await appendAudit(
+    storage,
+    'INTEGRATION_MODE_CHANGED',
+    actor,
+    `Switched integration adapter mode to ${mode}.`,
+    null,
+    { activeMode: mode }
+  );
+  const lastTestResult = await storage.getLastIntegrationTest();
+  return jsonResponse({
+    switched: true,
+    activeMode: mode,
+    message: `Integration mode set to ${mode}.`,
+    integration: buildIntegrationStatusReport({ activeMode: mode, env, lastTestResult }),
+  });
+}
+
+export async function handleTestIntegration(
+  storage: StorageAdapter,
+  env: WorkerEnv,
+  request: Request
+): Promise<Response> {
+  const body = (await parseJsonBody(request)) || {};
+  const actor = cleanString(body.actor, 100) || DEFAULT_DEMO_OPERATOR;
+
+  const [environmentMode, integrationMode, incidents, executions, auditLogs, logs] = await Promise.all([
+    storage.getEnvironmentMode(),
+    storage.getIntegrationMode(),
+    storage.listIncidents(),
+    storage.listExecutions(),
+    storage.listAuditLogs(),
+    storage.listLogs(),
+  ]);
+  const enterprise = computeEnterpriseSnapshot({
+    environmentMode,
+    integrationMode,
+    incidents,
+    executions,
+    auditLogs,
+    logs,
+  });
+
+  const simAdapter = new QBiteSimulationAdapter();
+  const liveAdapter = new QBiteLiveAdapter();
+  const [simHealth, liveHealth] = await Promise.all([
+    simAdapter.checkServiceHealth(enterprise.services),
+    liveAdapter.checkServiceHealth(),
+  ]);
+
+  const lastTestResult = {
+    testedAt: new Date().toISOString(),
+    simulationAdapterOk: true,
+    liveAdapterConnected: liveAdapter.isConnected,
+    summary: `Simulation Adapter ready (${simHealth.detail}). Live QBite Adapter: ${liveHealth.detail}`,
+  };
+  await storage.setLastIntegrationTest(lastTestResult);
+
+  await appendAudit(
+    storage,
+    'INTEGRATION_SELF_TEST',
+    actor,
+    lastTestResult.summary,
+    null,
+    { simulationAdapterOk: true, liveAdapterConnected: false }
+  );
+
+  return jsonResponse({
+    ok: true,
+    checks: [simHealth, liveHealth],
+    integration: buildIntegrationStatusReport({ activeMode: integrationMode, env, lastTestResult }),
+  });
+}
+
+export async function handleDashboardSummary(storage: StorageAdapter, env: WorkerEnv): Promise<Response> {
+  const [incidents, rawInvestigations, approvals, executions, auditLogs, environmentMode, integrationMode, logs] =
+    await Promise.all([
+      storage.listIncidents(),
+      storage.listInvestigations(),
+      storage.listApprovals(),
+      storage.listExecutions(),
+      storage.listAuditLogs(),
+      storage.getEnvironmentMode(),
+      storage.getIntegrationMode(),
+      storage.listLogs(),
+    ]);
+
+  const incidentMap = new Map(incidents.map((i) => [i.id, i]));
+  const investigations = rawInvestigations.map((inv) =>
+    ensureCompleteInvestigationRecord(inv, incidentMap.get(inv.incidentId))
+  );
 
   const totalIncidents = incidents.length;
   const openIncidents = incidents.filter((i) => i.status === 'OPEN').length;
@@ -318,15 +619,16 @@ export async function handleDashboardSummary(storage: StorageAdapter, env: Worke
     };
   });
 
-  const incidentMap = new Map(incidents.map((i) => [i.id, i]));
   const geminiKey = env.GEMINI_API_KEY?.trim();
   const geminiConfigured = Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY');
 
   const enterprise = computeEnterpriseSnapshot({
     environmentMode,
+    integrationMode,
     incidents,
     executions,
     auditLogs,
+    logs,
   });
 
   const summary: DashboardSummary = {
@@ -477,13 +779,29 @@ export async function handleCreateIncident(storage: StorageAdapter, request: Req
     );
   }
 
-  return jsonResponse({ incident, log: attachedLog }, 201);
+  const initialTicket = createTicketForIncident({ incident, actor: incident.reporter });
+  await storage.upsertTicket(initialTicket);
+  await appendAudit(
+    storage,
+    'TICKET_CREATED',
+    'NEXUS Ticket Automator',
+    `Auto-created IT ticket ${initialTicket.id} (NEW) for ${incident.id}.`,
+    incident.id,
+    { ticketId: initialTicket.id, priority: initialTicket.priority }
+  );
+
+  return jsonResponse({ incident, log: attachedLog, ticket: initialTicket }, 201);
 }
 
 export async function handleGetIncident(storage: StorageAdapter, id: string): Promise<Response> {
   const bundle = await storage.getIncidentBundle(id);
   if (!bundle) return errorResponse(`Incident ${id} not found.`, 404, 'NOT_FOUND');
-  return jsonResponse(bundle);
+  return jsonResponse({
+    ...bundle,
+    investigations: (bundle.investigations || []).map((inv) =>
+      ensureCompleteInvestigationRecord(inv, bundle.incident)
+    ),
+  });
 }
 
 export async function handleUpdateIncident(storage: StorageAdapter, id: string, request: Request): Promise<Response> {
@@ -701,6 +1019,20 @@ export async function handleInvestigate(
       }
     );
 
+    const updatedIncident = (await storage.getIncident(normalizedId)) || incident;
+    await ensureTicketSynced(storage, updatedIncident, {
+      actor: result.record.provider === 'GEMINI' ? 'NEXUS AI (Gemini)' : 'NEXUS AI (Demo Analyzer)',
+      action: 'INVESTIGATION_COMPLETED',
+      nextStatus:
+        updatedIncident.status === 'RESOLVED' || updatedIncident.status === 'CLOSED'
+          ? 'RESOLVED'
+          : 'INVESTIGATING',
+      note: `Root cause identified: ${result.record.report.primaryRootCause}`,
+      patch: {
+        aiDiagnosis: result.record.report.primaryRootCause,
+      },
+    });
+
     return apiSuccessResponse({
       investigation: result.record,
       report: result.record.report,
@@ -739,6 +1071,89 @@ export async function handleInvestigate(
   }
 }
 
+function buildRootCauseCorrelation(incident: Incident, allIncidents: Incident[]): RootCauseCorrelation {
+  const combinedTopology = [...QBITE_TOPOLOGY, ...NEXUS_MART_TOPOLOGY];
+  const connectedServicesSet = new Set<string>();
+  const cascadingRisks: CascadingFailureLink[] = [];
+
+  for (const edge of combinedTopology) {
+    if (edge.from === incident.affectedService && edge.to !== 'student' && edge.to !== 'customer') {
+      connectedServicesSet.add(edge.to);
+      cascadingRisks.push({
+        fromService: edge.from,
+        toService: edge.to,
+        protocol: edge.protocol,
+        riskLevel: incident.severity === 'CRITICAL' ? 'HIGH' : 'MEDIUM',
+        impactedWorkflows: [edge.label],
+        detail: `Downstream dependency ${edge.to} may experience degraded calls or queue stalls via ${edge.protocol}.`,
+      });
+    }
+    if (edge.to === incident.affectedService && edge.from !== 'student' && edge.from !== 'customer') {
+      connectedServicesSet.add(edge.from);
+      cascadingRisks.push({
+        fromService: edge.from,
+        toService: edge.to,
+        protocol: edge.protocol,
+        riskLevel: incident.severity === 'CRITICAL' ? 'CRITICAL' : 'HIGH',
+        impactedWorkflows: [edge.label],
+        detail: `Upstream caller ${edge.from} relies on ${edge.to} (${edge.label}) and may surface failures to end users.`,
+      });
+    }
+  }
+
+  const connectedServices = Array.from(connectedServicesSet);
+  const relatedIncidents: RelatedIncidentMatch[] = allIncidents
+    .filter((other) => other.id !== incident.id)
+    .map((other): RelatedIncidentMatch | null => {
+      if (other.affectedService === incident.affectedService) {
+        return {
+          incidentId: other.id,
+          title: other.title,
+          affectedService: other.affectedService,
+          severity: other.severity,
+          status: other.status,
+          relationshipType: 'SAME_SERVICE',
+          correlationNote: `Historical/sibling incident on ${other.affectedService}. Verify whether underlying condition recurred.`,
+        };
+      }
+      if (connectedServicesSet.has(other.affectedService)) {
+        return {
+          incidentId: other.id,
+          title: other.title,
+          affectedService: other.affectedService,
+          severity: other.severity,
+          status: other.status,
+          relationshipType: 'CONNECTED_DEPENDENCY',
+          correlationNote: `Connected via topology dependency with ${incident.affectedService}; inspect separately before assuming shared root cause.`,
+        };
+      }
+      if (other.category === incident.category) {
+        return {
+          incidentId: other.id,
+          title: other.title,
+          affectedService: other.affectedService,
+          severity: other.severity,
+          status: other.status,
+          relationshipType: 'SIMILAR_ROOT_CAUSE',
+          correlationNote: `Shares ${incident.category} failure pattern category; historical recovery steps may offer diagnostic guidance.`,
+        };
+      }
+      return null;
+    })
+    .filter((x): x is RelatedIncidentMatch => x !== null)
+    .slice(0, 5);
+
+  return {
+    incidentId: incident.id,
+    primaryService: incident.affectedService,
+    connectedServices,
+    relatedIncidents,
+    cascadingRisks,
+    cautionNote:
+      'Connected services are surfaced for topology awareness only. Do not assume an identical root cause across connected incidents without direct log correlation.',
+  };
+}
+
 export async function handleGetAnalysis(storage: StorageAdapter, id: string): Promise<Response> {
   const normalizedId = cleanString(id, 40).toUpperCase();
   if (!isValidIncidentId(normalizedId)) {
@@ -748,22 +1163,193 @@ export async function handleGetAnalysis(storage: StorageAdapter, id: string): Pr
   const incident = await storage.getIncident(normalizedId);
   if (!incident) return errorResponse(`Incident ${normalizedId} not found.`, 404, 'NOT_FOUND');
 
-  const [rawInvestigations, logs] = await Promise.all([
-    storage.listInvestigations(normalizedId),
-    storage.listLogs(normalizedId),
-  ]);
+  const [rawInvestigations, logs, allIncidents, recoveryPlans, approvals, executions, ticket, triageResults] =
+    await Promise.all([
+      storage.listInvestigations(normalizedId),
+      storage.listLogs(normalizedId),
+      storage.listIncidents(),
+      storage.listRecoveryPlans(normalizedId),
+      storage.listApprovals(normalizedId),
+      storage.listExecutions(normalizedId),
+      storage.getTicketByIncident(normalizedId),
+      storage.listTriageResults(normalizedId),
+    ]);
 
   const investigations = rawInvestigations
-    .filter((inv) => inv && typeof inv === 'object' && inv.report && typeof inv.report === 'object')
-    .map((inv) => ({
-      ...inv,
-      report: {
-        ...inv.report,
-        incidentId: inv.report.incidentId || inv.incidentId,
-      },
-    }));
+    .filter((inv) => inv && typeof inv === 'object')
+    .map((inv) => ensureCompleteInvestigationRecord(inv, incident));
 
   const latestInvestigation = investigations[0] ?? null;
+  const correlation = buildRootCauseCorrelation(incident, allIncidents);
+  const latestTriage = triageResults[0] ?? null;
+  const latestApproval = approvals[0] ?? null;
+  const latestExecution = executions[0] ?? null;
+
+  const timeline: IncidentTimelineEvent[] = [
+    {
+      id: `TL-INC-${incident.id}`,
+      timestamp: incident.createdAt,
+      stage: 'DETECT',
+      actor: incident.reporter,
+      title: `Incident detected on ${incident.affectedService}`,
+      detail: `${incident.severity} ${incident.category}: ${incident.title}`,
+      category: 'INCIDENT',
+    },
+  ];
+
+  for (const log of logs) {
+    timeline.push({
+      id: `TL-LOG-${log.id}`,
+      timestamp: log.createdAt,
+      stage: 'DETECT',
+      actor: log.submittedBy,
+      title: `Diagnostic logs ingested (${log.sourceName})`,
+      detail: `${log.entryCount} lines analyzed (${log.errorCount} error(s), ${log.warningCount} warning(s))`,
+      category: 'LOG',
+    });
+  }
+
+  for (const tri of triageResults) {
+    timeline.push({
+      id: `TL-TRI-${tri.id}`,
+      timestamp: tri.createdAt,
+      stage: 'TRIAGE',
+      actor: tri.provider === 'GEMINI' ? 'GEMINI TRIAGE' : 'NEXUS AI TRIAGE',
+      title: `AI Triage classified ${tri.severity} (${tri.priority})`,
+      detail: `${tri.detectedIssue} | Confidence ${tri.confidenceScore}% | Escalation: ${tri.escalationLevel || 'L2_SRE_ONCALL'}`,
+      category: 'TRIAGE',
+    });
+  }
+
+  for (const inv of investigations) {
+    timeline.push({
+      id: `TL-INV-${inv.id}`,
+      timestamp: inv.createdAt,
+      stage: 'INVESTIGATE',
+      actor: inv.engineName,
+      title: `Root-Cause Investigation (${inv.evidenceCompleteness})`,
+      detail: `${inv.report.primaryRootCause} (${inv.report.confidenceEstimate})`,
+      category: 'INVESTIGATION',
+    });
+  }
+
+  for (const plan of recoveryPlans) {
+    timeline.push({
+      id: `TL-PLAN-${plan.id}`,
+      timestamp: plan.createdAt,
+      stage: 'PLAN',
+      actor: 'RECOVERY PLANNER',
+      title: `Recovery plan prepared: ${plan.actionName}`,
+      detail: `${plan.runbookId ? `Runbook ${plan.runbookId} • ` : ''}Risk: ${plan.riskLevel} • Status: ${plan.status}`,
+      category: 'RECOVERY',
+    });
+  }
+
+  for (const apr of approvals) {
+    timeline.push({
+      id: `TL-APR-REQ-${apr.id}`,
+      timestamp: apr.requestedAt,
+      stage: 'APPROVAL',
+      actor: apr.requestedBy,
+      title: `Approval requested for ${apr.requestedAction}`,
+      detail: `Gate status: ${apr.status} (${apr.riskLevel} risk)`,
+      category: 'APPROVAL',
+    });
+    if (apr.decidedAt) {
+      timeline.push({
+        id: `TL-APR-DEC-${apr.id}`,
+        timestamp: apr.decidedAt,
+        stage: 'APPROVAL',
+        actor: apr.decidedBy || 'Human Reviewer',
+        title: `Approval decision: ${apr.status}`,
+        detail: apr.decisionNote || `Approval ${apr.id} marked ${apr.status}`,
+        category: 'APPROVAL',
+      });
+    }
+  }
+
+  for (const exe of executions) {
+    timeline.push({
+      id: `TL-EXE-${exe.id}`,
+      timestamp: exe.startedAt,
+      stage: 'EXECUTE',
+      actor: 'NEXUS EXECUTION ENGINE',
+      title: `Simulated recovery ${exe.status}: ${exe.actionType}`,
+      detail: `${exe.stepResults?.length || exe.executionLogs.length} steps executed in simulation sandbox`,
+      category: 'RECOVERY',
+    });
+    timeline.push({
+      id: `TL-VER-${exe.id}`,
+      timestamp: exe.verification.verifiedAt || exe.completedAt,
+      stage: 'VERIFY',
+      actor: 'NEXUS VERIFICATION ENGINE',
+      title: `Independent verification ${exe.verification.passed ? 'PASSED' : 'FAILED'}`,
+      detail: `${exe.verification.beforeState} -> ${exe.verification.afterState} | ${exe.verification.summary}`,
+      category: 'VERIFICATION',
+    });
+  }
+
+  if (ticket) {
+    for (const act of ticket.activityHistory.slice(0, 6)) {
+      timeline.push({
+        id: `TL-TKT-${act.id}`,
+        timestamp: act.timestamp,
+        stage: act.toStatus === 'RESOLVED' ? 'REPORT' : 'TICKET',
+        actor: act.actor,
+        title: `Ticket ${ticket.id}: ${act.action}`,
+        detail: act.note,
+        category: 'TICKET',
+      });
+    }
+  }
+
+  timeline.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+
+  const symptomCauseLinks: SymptomCauseLink[] = latestInvestigation?.report
+    ? latestInvestigation.report.symptomCauseLinks && latestInvestigation.report.symptomCauseLinks.length > 0
+      ? latestInvestigation.report.symptomCauseLinks
+      : buildSymptomCauseLinksFromReport(latestInvestigation.report, incident, logs)
+    : logs.slice(0, 2).map((l) => ({
+        symptom: `${l.errorCount} error(s), ${l.warningCount} warning(s) in ${l.sourceName}`,
+        source: l.sourceName,
+        linkedCause: `Pending formal Root-Cause Investigation for ${incident.affectedService}`,
+        classification: 'CONFIRMED_EVIDENCE',
+        confidence: 'MEDIUM',
+      }));
+
+  const completedStages: string[] = ['DETECT'];
+  if (latestTriage) completedStages.push('TRIAGE');
+  if (latestInvestigation) completedStages.push('INVESTIGATE');
+  if (recoveryPlans.length > 0) completedStages.push('PLAN');
+  if (approvals.some((a) => a.status === 'APPROVED')) completedStages.push('APPROVAL');
+  if (executions.length > 0) completedStages.push('EXECUTE');
+  if (executions.some((e) => e.verification.passed)) completedStages.push('VERIFY');
+  if (ticket?.status === 'RESOLVED' || incident.status === 'RESOLVED') completedStages.push('REPORT');
+
+  const currentStage: IncidentLifecycleSummary['currentStage'] = completedStages.includes('REPORT')
+    ? 'REPORT'
+    : completedStages.includes('VERIFY')
+      ? 'VERIFY'
+      : completedStages.includes('EXECUTE')
+        ? 'EXECUTE'
+        : completedStages.includes('APPROVAL')
+          ? 'APPROVAL'
+          : completedStages.includes('PLAN')
+            ? 'PLAN'
+            : completedStages.includes('INVESTIGATE')
+              ? 'INVESTIGATE'
+              : completedStages.includes('TRIAGE')
+                ? 'TRIAGE'
+                : 'DETECT';
+
+  const lifecycleSummary: IncidentLifecycleSummary = {
+    currentStage,
+    completedStages,
+    latestExecution,
+    latestApproval,
+    linkedTicket: ticket,
+    latestTriage,
+  };
 
   return apiSuccessResponse({
     incident,
@@ -774,6 +1360,10 @@ export async function handleGetAnalysis(storage: StorageAdapter, id: string): Pr
       : null,
     investigations,
     logsCount: logs.length,
+    correlation,
+    timeline,
+    symptomCauseLinks,
+    lifecycleSummary,
   });
 }
 
@@ -800,17 +1390,54 @@ export async function handleCopilotQuestion(
   }
   const useRuleFallback = Boolean(body.useRuleFallback);
 
-  const [logs, investigations] = await Promise.all([
+  const [
+    logs,
+    investigations,
+    runbooks,
+    ticket,
+    allIncidents,
+    allLogs,
+    executions,
+    auditLogs,
+    environmentMode,
+    integrationMode,
+  ] = await Promise.all([
     storage.listLogs(normalizedId),
     storage.listInvestigations(normalizedId),
+    storage.listRunbooks(),
+    storage.getTicketByIncident(normalizedId),
+    storage.listIncidents(),
+    storage.listLogs(),
+    storage.listExecutions(),
+    storage.listAuditLogs(),
+    storage.getEnvironmentMode(),
+    storage.getIntegrationMode(),
   ]);
   const latestInvestigation = investigations[0] ?? null;
+  const enterprise = computeEnterpriseSnapshot({
+    incidents: allIncidents,
+    logs: allLogs,
+    executions,
+    auditLogs,
+    environmentMode,
+    integrationMode,
+  });
+  const recommendation = recommendRunbooksForIncident({
+    incident,
+    logs,
+    investigation: latestInvestigation,
+    runbooks,
+  });
 
   try {
     const response = await runCopilotQuestion({
       incident,
       logs,
       investigation: latestInvestigation,
+      services: enterprise.services,
+      runbooks,
+      recommendation,
+      ticket,
       question,
       apiKey: env.GEMINI_API_KEY,
       modelName: env.GEMINI_MODEL || 'gemini-4-hydrogen',
@@ -855,18 +1482,27 @@ export async function handleCreateRecoveryPlan(storage: StorageAdapter, id: stri
 
   const body = (await parseJsonBody(request)) || {};
   const preferred = body.actionType ? (String(body.actionType).toUpperCase() as RecoveryActionType) : undefined;
+  const runbookId = body.runbookId ? cleanString(body.runbookId, 40).toUpperCase() : undefined;
+
   if (preferred && !RECOVERY_ACTION_TYPES.includes(preferred)) {
     return errorResponse(`Unsupported actionType. Allowed: ${RECOVERY_ACTION_TYPES.join(', ')}`, 400);
   }
   const actor = cleanString(body.actor, 100) || DEFAULT_DEMO_OPERATOR;
 
-  const investigations = await storage.listInvestigations(id);
+  const [investigations, runbook] = await Promise.all([
+    storage.listInvestigations(id),
+    runbookId ? storage.getRunbook(runbookId) : Promise.resolve(null),
+  ]);
+  if (runbookId && !runbook) {
+    return errorResponse(`Runbook ${runbookId} does not exist in Runbook Library.`, 404, 'RUNBOOK_NOT_FOUND');
+  }
   const latestInvestigation = investigations[0] ?? null;
 
   const plan = await generateRecoveryPlan({
     incident,
     investigation: latestInvestigation,
     preferredActionType: preferred,
+    runbook,
   });
   await storage.addRecoveryPlan(plan);
 
@@ -891,13 +1527,26 @@ export async function handleCreateRecoveryPlan(storage: StorageAdapter, id: stri
     await storage.updateIncident(id, { status: 'AWAITING_APPROVAL' });
   }
 
+  await ensureTicketSynced(storage, incident, {
+    actor,
+    action: 'RECOVERY_PLAN_QUEUED',
+    nextStatus: 'AWAITING_APPROVAL',
+    note: `Queued ${runbook ? `${runbook.id} (${runbook.name})` : plan.actionName} awaiting operator approval ${approval.id}.`,
+    patch: {
+      selectedRunbookId: runbook?.id ?? plan.runbookId ?? null,
+      selectedRunbookName: runbook?.name ?? plan.runbookName ?? plan.actionName,
+      approvalStatus: 'PENDING',
+      executionStatus: 'NOT_STARTED',
+    },
+  });
+
   await appendAudit(
     storage,
     'RECOVERY_PLAN_CREATED',
     actor,
     `Generated recovery plan ${plan.id} (${plan.actionName}) for ${id}.`,
     id,
-    { recoveryPlanId: plan.id, actionType: plan.actionType, riskLevel: plan.riskLevel }
+    { recoveryPlanId: plan.id, runbookId: plan.runbookId || null, actionType: plan.actionType, riskLevel: plan.riskLevel }
   );
   await appendAudit(
     storage,
@@ -951,6 +1600,19 @@ export async function handleApproveOrReject(
     await storage.updateIncident(approval.incidentId, { status: 'INVESTIGATING' });
   }
 
+  const linkedIncident = await storage.getIncident(approval.incidentId);
+  if (linkedIncident) {
+    await ensureTicketSynced(storage, linkedIncident, {
+      actor,
+      action: decision === 'APPROVED' ? 'APPROVAL_GRANTED' : 'APPROVAL_REJECTED',
+      nextStatus: decision === 'APPROVED' ? 'AWAITING_APPROVAL' : 'REJECTED',
+      note: `${decision === 'APPROVED' ? 'Approved' : 'Rejected'} ${approval.requestedAction} (${note}).`,
+      patch: {
+        approvalStatus: decision,
+      },
+    });
+  }
+
   await appendAudit(
     storage,
     decision === 'APPROVED' ? 'APPROVAL_GRANTED' : 'APPROVAL_REJECTED',
@@ -995,6 +1657,19 @@ export async function handleRequestMoreEvidence(
   });
 
   await storage.updateIncident(approval.incidentId, { status: 'INVESTIGATING' });
+
+  const linkedIncident = await storage.getIncident(approval.incidentId);
+  if (linkedIncident) {
+    await ensureTicketSynced(storage, linkedIncident, {
+      actor,
+      action: 'MORE_EVIDENCE_REQUESTED',
+      nextStatus: 'INVESTIGATING',
+      note,
+      patch: {
+        approvalStatus: 'MORE_EVIDENCE_REQUESTED',
+      },
+    });
+  }
 
   await appendAudit(
     storage,
@@ -1094,9 +1769,51 @@ export async function handleExecuteRecovery(storage: StorageAdapter, id: string,
     }
   );
 
+  const existingTicket = await storage.getTicketByIncident(id);
+  const existingInv = (await storage.listInvestigations(id))[0];
+  const verifiedPass = execution.verification.passed === true;
+  const resolutionNotes = verifiedPass
+    ? generateResolutionNotes({
+        incident,
+        aiDiagnosis:
+          existingTicket?.aiDiagnosis ||
+          existingInv?.report?.primaryRootCause ||
+          incident.description,
+        runbookName: plan!.runbookName || plan!.actionName,
+        execution,
+      })
+    : null;
+
+  const updatedTicket = await ensureTicketSynced(storage, incident, {
+    actor: 'NEXUS VERIFICATION ENGINE',
+    action: verifiedPass ? 'TICKET_RESOLVED_VERIFIED' : 'EXECUTION_VERIFICATION_FAILED',
+    nextStatus: verifiedPass ? 'RESOLVED' : 'FAILED',
+    note: verifiedPass
+      ? `Independent verification PASSED. Auto-resolved ticket with verification proof.`
+      : `Verification FAILED (${execution.verification.summary}). Ticket kept open in FAILED state — never falsely marked RESOLVED.`,
+    patch: {
+      selectedRunbookId: plan!.runbookId ?? existingTicket?.selectedRunbookId ?? null,
+      selectedRunbookName: plan!.runbookName ?? existingTicket?.selectedRunbookName ?? plan!.actionName,
+      approvalStatus: approval!.status,
+      executionStatus: execution.status,
+      verificationResult: execution.verification.outcome || (verifiedPass ? 'VERIFIED' : 'FAILED'),
+      resolutionNotes,
+    },
+  });
+
+  await appendAudit(
+    storage,
+    'TICKET_UPDATED',
+    'NEXUS VERIFICATION ENGINE',
+    `Auto-updated ticket ${updatedTicket.id} -> ${updatedTicket.status} (${verifiedPass ? 'verification passed' : 'verification failed'}).`,
+    id,
+    { ticketId: updatedTicket.id, ticketStatus: updatedTicket.status, verifiedPass }
+  );
+
   return jsonResponse({
     execution,
     incidentStatus: nextIncidentStatus,
+    ticket: updatedTicket,
   });
 }
 
@@ -1317,4 +2034,269 @@ export async function handleAnalyticsCsv(storage: StorageAdapter, url: URL): Pro
       'Cache-Control': 'no-store',
     },
   });
+}
+
+const VALID_FAULT_TYPES: SimulatedFaultType[] = [
+  'SERVICE_OUTAGE',
+  'API_FAILURE',
+  'DB_CONNECTIVITY',
+  'LATENCY_SPIKE',
+];
+
+const QBITE_SERVICE_IDS = [
+  'student-portal',
+  'order-api',
+  'kitchen-portal',
+  'firebase-database',
+  'notification-service',
+  'admin-portal',
+] as const;
+
+export async function handleSimulateFault(storage: StorageAdapter, request: Request): Promise<Response> {
+  const body = (await parseJsonBody(request)) || {};
+  const rawFault = cleanString(body.faultType, 40).toUpperCase() as SimulatedFaultType;
+  if (rawFault && !VALID_FAULT_TYPES.includes(rawFault)) {
+    return errorResponse(
+      `Invalid faultType "${rawFault}". Expected one of: ${VALID_FAULT_TYPES.join(', ')}.`,
+      400,
+      'INVALID_FAULT_TYPE'
+    );
+  }
+  const faultType: SimulatedFaultType = rawFault || 'SERVICE_OUTAGE';
+  const rawService = cleanString(body.targetService, 60).toLowerCase();
+  const targetService = (QBITE_SERVICE_IDS as readonly string[]).includes(rawService) ? rawService : 'order-api';
+  const actor = cleanString(body.actor, 100) || DEFAULT_DEMO_OPERATOR;
+
+  const peerEdge =
+    QBITE_TOPOLOGY.find((e) => e.from === targetService && e.to !== 'student') ||
+    QBITE_TOPOLOGY.find((e) => e.to === targetService && e.from !== 'student');
+  const correlatedService = peerEdge
+    ? peerEdge.from === targetService
+      ? peerEdge.to
+      : peerEdge.from
+    : targetService === 'order-api'
+      ? 'student-portal'
+      : 'order-api';
+
+  const now = new Date().toISOString();
+  const incId = await storage.nextIncidentId();
+
+  let title = '';
+  let description = '';
+  let category: IncidentCategory = 'APPLICATION';
+  let severity: IncidentSeverity = 'HIGH';
+  let telemetry: SyntheticTelemetrySnapshot = {};
+  let primaryLogLines: string[] = [];
+  let correlatedLogLines: string[] = [];
+
+  if (faultType === 'DB_CONNECTIVITY') {
+    category = 'DATABASE';
+    severity = 'CRITICAL';
+    title = `Simulated DB Connectivity Exhaustion Impacting ${targetService}`;
+    description = `Synthetic DB fault injected on ${targetService}: connection pool exhausted and write-lock timeouts propagated to ${correlatedService}.`;
+    telemetry = {
+      healthStatus: 'UNHEALTHY',
+      httpCode: 503,
+      cpuPercent: 82,
+      memoryPercent: 74,
+      responseTimeMs: 3650,
+      errorRatePercent: 44.2,
+      requestCount: 1520,
+      latencyStatus: 'database lock stall',
+      poolState: 'EXHAUSTED (100% leased)',
+      note: 'Synthetic fault generator (QBite simulation sandbox)',
+    };
+    primaryLogLines = [
+      `${now} ERROR [${targetService}] database connection pool exhausted (active=50/50, waiting=34)`,
+      `${now} CRITICAL [${targetService}] READ/WRITE timeout waiting for firebase-database connection handle`,
+      `${now} ERROR [${targetService}] HTTP 503 returned after DB connectivity retry limit exceeded`,
+      `${now} WARN [${targetService}] Slow transaction lease held > 3500ms during peak lunch traffic`,
+    ];
+    correlatedLogLines = [
+      `${now} ERROR [${correlatedService}] Upstream call to ${targetService} failed with HTTP 503 (DB timeout)`,
+      `${now} WARN [${correlatedService}] Request queue backing up awaiting ${targetService} response`,
+    ];
+  } else if (faultType === 'API_FAILURE') {
+    category = 'APPLICATION';
+    severity = 'HIGH';
+    title = `Simulated API 5xx Failure Burst on ${targetService}`;
+    description = `Synthetic API failure injected on ${targetService}: contract validation & HTTP 502/500 errors propagating to ${correlatedService}.`;
+    telemetry = {
+      healthStatus: 'UNHEALTHY',
+      httpCode: 502,
+      cpuPercent: 76,
+      memoryPercent: 68,
+      responseTimeMs: 2180,
+      errorRatePercent: 31.8,
+      requestCount: 1890,
+      latencyStatus: 'elevated 5xx errors',
+      poolState: 'DEGRADED',
+      note: 'Synthetic fault generator (QBite simulation sandbox)',
+    };
+    primaryLogLines = [
+      `${now} ERROR [${targetService}] HTTP 502 Bad Gateway on /api/v1/orders handler (schema serialization error)`,
+      `${now} ERROR [${targetService}] Endpoint /healthz readiness check failing intermittently (31.8% 5xx rate)`,
+      `${now} WARN [${targetService}] Upstream payload validation failed for student checkout session`,
+      `${now} ERROR [${targetService}] Worker exception caught in REST controller; request aborted`,
+    ];
+    correlatedLogLines = [
+      `${now} WARN [${correlatedService}] Retry backoff triggered against ${targetService} after HTTP 502`,
+      `${now} ERROR [${correlatedService}] Correlated UI checkout timeout for campus order batch`,
+    ];
+  } else if (faultType === 'LATENCY_SPIKE') {
+    category = 'NETWORK';
+    severity = 'HIGH';
+    title = `Simulated Network & Tail-Latency Spike on ${targetService}`;
+    description = `Synthetic tail-latency spike injected on ${targetService}: p95 latency exceeded 3900ms affecting ${correlatedService} responsiveness.`;
+    telemetry = {
+      healthStatus: 'DEGRADED',
+      httpCode: 200,
+      cpuPercent: 71,
+      memoryPercent: 64,
+      responseTimeMs: 3940,
+      errorRatePercent: 8.4,
+      requestCount: 2410,
+      latencyStatus: 'p95 tail latency > 3900ms',
+      poolState: 'ACTIVE',
+      note: 'Synthetic fault generator (QBite simulation sandbox)',
+    };
+    primaryLogLines = [
+      `${now} WARN [${targetService}] Response latency p95 spiked to 3940ms (SLA threshold 400ms)`,
+      `${now} WARN [${targetService}] Synchronous edge cache miss storm during SVCE lunch peak`,
+      `${now} ERROR [${targetService}] Upstream request deadline exceeded after 3500ms on ${correlatedService} edge`,
+      `${now} INFO [${targetService}] CPU utilization nominal (71%); congestion isolated to request queue wait time`,
+    ];
+    correlatedLogLines = [
+      `${now} WARN [${correlatedService}] Downstream latency > 3800ms observed polling ${targetService}`,
+      `${now} INFO [${correlatedService}] Student request concurrency queued awaiting upstream response`,
+    ];
+  } else {
+    category = 'SERVER';
+    severity = 'CRITICAL';
+    title = `Simulated Service Outage on ${targetService}`;
+    description = `Synthetic complete service outage injected on ${targetService}: health probes returned HTTP 503 with correlated errors in ${correlatedService}.`;
+    telemetry = {
+      healthStatus: 'UNHEALTHY',
+      httpCode: 503,
+      cpuPercent: 94,
+      memoryPercent: 86,
+      responseTimeMs: 4200,
+      errorRatePercent: 52.0,
+      requestCount: 1120,
+      latencyStatus: 'service unreachable',
+      poolState: 'UNRESPONSIVE',
+      note: 'Synthetic fault generator (QBite simulation sandbox)',
+    };
+    primaryLogLines = [
+      `${now} CRITICAL [${targetService}] /healthz probe returned HTTP 503 Service Unavailable (worker unresponsive)`,
+      `${now} ERROR [${targetService}] Application worker threads saturated (CPU 94%, active requests stalled)`,
+      `${now} ERROR [${targetService}] Request timeout waiting 4200ms on primary handler`,
+      `${now} WARN [${targetService}] Circuit breaker opened for ${targetService} in QBite simulation sandbox`,
+    ];
+    correlatedLogLines = [
+      `${now} ERROR [${correlatedService}] Circuit breaker tripped calling ${targetService} (HTTP 503)`,
+      `${now} WARN [${correlatedService}] Degraded cafeteria workflow fallback active`,
+    ];
+  }
+
+  const incident: Incident = {
+    id: incId,
+    title,
+    description,
+    category,
+    severity,
+    status: 'OPEN',
+    affectedApplication: 'QBite – SVCE Smart Cafe',
+    affectedService: targetService,
+    environment: 'qbite-simulation',
+    source: `Fault Simulator (${faultType})`,
+    reporter: actor,
+    isDemo: true,
+    syntheticTelemetry: telemetry,
+    acknowledgedAt: null,
+    resolvedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await storage.createIncident(incident);
+  await storage.setEnvironmentMode('INCIDENT');
+
+  const primarySummary = analyzeDiagnosticLogs(primaryLogLines.join('\n'));
+  const primaryLog: DiagnosticLogRecord = {
+    id: newId('LOG'),
+    incidentId: incId,
+    sourceName: `${targetService}-${faultType.toLowerCase()}.log`,
+    rawContent: primaryLogLines.join('\n'),
+    parsedEntries: primarySummary.parsedEntries,
+    analysisSummary: primarySummary.analysisSummary,
+    entryCount: primarySummary.parsedEntries.length,
+    errorCount: primarySummary.analysisSummary.errorCount,
+    warningCount: primarySummary.analysisSummary.warningCount,
+    submittedBy: actor,
+    createdAt: now,
+  };
+
+  const correlatedSummary = analyzeDiagnosticLogs(correlatedLogLines.join('\n'));
+  const correlatedLog: DiagnosticLogRecord = {
+    id: newId('LOG'),
+    incidentId: incId,
+    sourceName: `${correlatedService}-correlated.log`,
+    rawContent: correlatedLogLines.join('\n'),
+    parsedEntries: correlatedSummary.parsedEntries,
+    analysisSummary: correlatedSummary.analysisSummary,
+    entryCount: correlatedSummary.parsedEntries.length,
+    errorCount: correlatedSummary.analysisSummary.errorCount,
+    warningCount: correlatedSummary.analysisSummary.warningCount,
+    submittedBy: actor,
+    createdAt: now,
+  };
+
+  await storage.addLog(primaryLog);
+  await storage.addLog(correlatedLog);
+
+  const ticket = createTicketForIncident({ incident, actor });
+  await storage.upsertTicket(ticket);
+
+  await appendAudit(
+    storage,
+    'SIMULATED_FAULT_INJECTED',
+    actor,
+    `Simulated fault ${faultType} injected against ${targetService} (correlated: ${correlatedService}) -> ${incId} / ${ticket.id}`,
+    incId,
+    { faultType, targetService, correlatedService, ticketId: ticket.id }
+  );
+
+  const [allIncidents, allLogs, executions, auditLogs, envMode, integrationMode] = await Promise.all([
+    storage.listIncidents(),
+    storage.listLogs(),
+    storage.listExecutions(),
+    storage.listAuditLogs(),
+    storage.getEnvironmentMode(),
+    storage.getIntegrationMode(),
+  ]);
+
+  const enterprise = computeEnterpriseSnapshot({
+    incidents: allIncidents,
+    logs: allLogs,
+    executions,
+    auditLogs,
+    environmentMode: envMode,
+    integrationMode,
+  });
+
+  return jsonResponse(
+    {
+      ok: true,
+      faultType,
+      targetService,
+      correlatedService,
+      incident,
+      logs: [primaryLog, correlatedLog],
+      ticket,
+      enterprise,
+      message: `Injected simulated ${faultType} on ${targetService} with correlated logs from ${correlatedService} (${incId} / ${ticket.id}).`,
+    },
+    201
+  );
 }

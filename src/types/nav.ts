@@ -1,15 +1,32 @@
 export type NavTab =
   | 'overview'
   | 'live'
-  | 'incidents'
+  | 'qbite-infra'
+  | 'topology'
+  | 'inbox'
+  | 'triage'
   | 'scenarios'
+  | 'incidents'
   | 'investigation'
   | 'root-cause'
+  | 'copilot'
+  | 'runbooks'
   | 'recovery'
   | 'approvals'
-  | 'topology'
+  | 'tickets'
   | 'audit'
+  | 'scorecard'
   | 'analytics'
+  | 'history'
+  | 'integration'
   | 'settings'
   | 'logs'
   | 'health';
+
+export interface NavNavigateOptions {
+  severityFilter?: string;
+  categoryFilter?: string;
+  statusFilter?: string;
+  ticketId?: string;
+}
+

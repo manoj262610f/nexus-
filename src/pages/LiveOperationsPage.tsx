@@ -1,7 +1,7 @@
-import { Activity, AlertTriangle, CheckCircle2, Play, RefreshCw, Server, Terminal } from 'lucide-react';
+import { Activity, AlertTriangle, CheckCircle2, Play, RefreshCw, Server, Terminal, Zap } from 'lucide-react';
 import { useState } from 'react';
 import { nexusApi } from '../services/api';
-import type { EnterpriseSnapshot, SimulationEnvironmentMode } from '../types/nexus';
+import type { EnterpriseSnapshot, SimulatedFaultResult, SimulatedFaultType, SimulationEnvironmentMode } from '../types/nexus';
 import type { NavTab } from '../types/nav';
 import {
   environmentModeLabel,
@@ -20,9 +20,9 @@ interface LiveOperationsPageProps {
 }
 
 const MODES: { id: SimulationEnvironmentMode; title: string; detail: string }[] = [
-  { id: 'NORMAL', title: 'NORMAL', detail: 'All 6 virtual services operating within nominal simulated baseline.' },
+  { id: 'NORMAL', title: 'NORMAL', detail: 'All 6 QBite virtual services operating within nominal simulated baseline.' },
   { id: 'INCIDENT', title: 'INCIDENT', detail: 'Active synthetic outage & degradation states reflected from incidents.' },
-  { id: 'RECOVERED', title: 'RECOVERED', detail: 'Simulated post-remediation healthy state across NEXUS MART.' },
+  { id: 'RECOVERED', title: 'RECOVERED', detail: 'Simulated post-remediation healthy state across QBite – SVCE Smart Cafe.' },
 ];
 
 export function LiveOperationsPage({
@@ -33,11 +33,15 @@ export function LiveOperationsPage({
   onToast,
 }: LiveOperationsPageProps) {
   const [switching, setSwitching] = useState(false);
+  const [faultType, setFaultType] = useState<SimulatedFaultType>('LATENCY_SPIKE');
+  const [targetService, setTargetService] = useState<string>('order-api');
+  const [injectingFault, setInjectingFault] = useState(false);
+  const [lastFault, setLastFault] = useState<SimulatedFaultResult | null>(null);
 
   if (!enterprise) {
     return (
       <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-8 text-sm text-slate-400">
-        Loading NEXUS MART live operations telemetry...
+        Loading QBite – SVCE Smart Cafe live operations telemetry...
       </div>
     );
   }
@@ -55,6 +59,24 @@ export function LiveOperationsPage({
     }
   };
 
+  const handleQuickFault = async () => {
+    setInjectingFault(true);
+    try {
+      const res = await nexusApi.triggerSimulatedFault({
+        faultType,
+        targetService,
+        actor: operatorName,
+      });
+      setLastFault(res);
+      await onRefresh();
+      onToast('warning', `Simulated ${faultType} Active`, res.message);
+    } catch (err) {
+      onToast('error', 'Fault injection failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setInjectingFault(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header & Environment Switcher */}
@@ -62,7 +84,7 @@ export function LiveOperationsPage({
         <div className="space-y-1">
           <div className="flex items-center gap-2 text-xs font-mono text-cyan-400">
             <Activity className="w-3.5 h-3.5" />
-            <span>NEXUS MART LIVE OPERATIONS SIMULATOR · SYNTHETIC TELEMETRY</span>
+            <span>{enterprise.companyName.toUpperCase()} LIVE OPERATIONS · SYNTHETIC TELEMETRY</span>
           </div>
           <h2 className="text-lg font-semibold text-white">
             Simulated Enterprise Health &amp; Telemetry Stream
@@ -108,6 +130,59 @@ export function LiveOperationsPage({
         </div>
       </div>
 
+      {/* Quick Correlated Fault Simulator */}
+      <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+        <div>
+          <span className="font-mono text-amber-300 block">LIVE TELEMETRY FAULT INJECTION (SIMULATED)</span>
+          <span className="text-slate-400">
+            Inject a synthetic failure into any QBite virtual service and inspect live correlated logs &amp; ticket intake.
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <select
+            aria-label="Live fault type"
+            value={faultType}
+            onChange={(e) => setFaultType(e.target.value as SimulatedFaultType)}
+            className="rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-slate-100"
+          >
+            <option value="SERVICE_OUTAGE">Service Outage</option>
+            <option value="API_FAILURE">API Failure</option>
+            <option value="DB_CONNECTIVITY">DB Connectivity</option>
+            <option value="LATENCY_SPIKE">Latency Spike</option>
+          </select>
+          <select
+            aria-label="Target live service"
+            value={targetService}
+            onChange={(e) => setTargetService(e.target.value)}
+            className="rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 font-mono text-slate-100"
+          >
+            {enterprise.services.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.id}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={injectingFault}
+            onClick={() => void handleQuickFault()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium disabled:opacity-50"
+          >
+            <Zap className="w-3.5 h-3.5" />
+            <span>{injectingFault ? 'Injecting...' : 'Inject Fault'}</span>
+          </button>
+          {lastFault && (
+            <button
+              type="button"
+              onClick={() => onNavigate('investigation', lastFault.incident.id)}
+              className="px-3 py-2 rounded-lg border border-cyan-500/40 bg-cyan-500/10 text-cyan-200 font-mono"
+            >
+              Investigate {lastFault.incident.id} →
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* 6 Virtual Services Matrix */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         {enterprise.services.map((svc) => (
@@ -148,27 +223,33 @@ export function LiveOperationsPage({
                 </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-500 block">CPU</span>
+                <span className="text-[11px] text-slate-500 block">Response</span>
                 <span
                   className={`font-mono tabular-nums font-semibold ${
-                    svc.metrics.cpuPercent >= 90 ? 'text-rose-400' : svc.metrics.cpuPercent >= 75 ? 'text-amber-400' : 'text-slate-200'
+                    svc.responseTimeMs >= 1000 ? 'text-rose-400' : svc.responseTimeMs >= 350 ? 'text-amber-400' : 'text-slate-200'
                   }`}
                 >
-                  {svc.metrics.cpuPercent}%
+                  {svc.responseTimeMs}ms
                 </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-500 block">Memory</span>
-                <span className="font-mono tabular-nums font-semibold text-slate-200">{svc.metrics.memoryPercent}%</span>
+                <span className="text-[11px] text-slate-500 block">Error Rate</span>
+                <span
+                  className={`font-mono tabular-nums font-semibold ${
+                    svc.errorRatePercent > 5 ? 'text-rose-400' : svc.errorRatePercent > 1 ? 'text-amber-400' : 'text-emerald-400'
+                  }`}
+                >
+                  {svc.errorRatePercent}%
+                </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-500 block">Latency</span>
-                <span className="font-mono tabular-nums text-slate-200">{svc.metrics.latencyMs}ms</span>
+                <span className="text-[11px] text-slate-500 block">Requests</span>
+                <span className="font-mono tabular-nums text-slate-200">{svc.requestCount.toLocaleString()}</span>
               </div>
               <div className="col-span-2">
-                <span className="text-[11px] text-slate-500 block">DB Pool / Egress</span>
+                <span className="text-[11px] text-slate-500 block">Queue / Sync State</span>
                 <span className="font-mono text-[11px] text-slate-300 truncate block">
-                  {svc.id === 'payment-gateway-egress' ? svc.metrics.paymentConnectivity : svc.metrics.poolUsage}
+                  {svc.metrics.poolUsage || svc.metrics.paymentConnectivity}
                 </span>
               </div>
             </div>

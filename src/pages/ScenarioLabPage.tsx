@@ -1,11 +1,37 @@
-import { Brain, CheckCircle2, FileText, FlaskConical, Play, RotateCcw, ShieldCheck } from 'lucide-react';
+import {
+  AlertTriangle,
+  Brain,
+  CheckCircle2,
+  FileText,
+  FlaskConical,
+  Play,
+  RotateCcw,
+  ShieldCheck,
+  Zap,
+} from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { ConfirmModal } from '../components/ConfirmModal';
 import type { ToastMessage } from '../components/Toast';
 import { nexusApi } from '../services/api';
-import type { DemoScenario, Incident } from '../types/nexus';
+import type { DemoScenario, Incident, SimulatedFaultResult, SimulatedFaultType } from '../types/nexus';
 import type { NavTab } from '../types/nav';
 import { severityTextClass, statusLabel, statusTextClass } from '../utils/format';
+
+const FAULT_TYPES: { value: SimulatedFaultType; label: string }[] = [
+  { value: 'SERVICE_OUTAGE', label: 'Service Outage (HTTP 503)' },
+  { value: 'API_FAILURE', label: 'API 5xx Failure Burst' },
+  { value: 'DB_CONNECTIVITY', label: 'DB Connectivity Exhaustion' },
+  { value: 'LATENCY_SPIKE', label: 'Latency Spike (p95 > 3900ms)' },
+];
+
+const QBITE_SERVICES = [
+  'order-api',
+  'firebase-database',
+  'student-portal',
+  'kitchen-portal',
+  'notification-service',
+  'admin-portal',
+];
 
 interface ScenarioLabPageProps {
   operatorName: string;
@@ -24,8 +50,13 @@ export function ScenarioLabPage({
 }: ScenarioLabPageProps) {
   const [scenarios, setScenarios] = useState<(DemoScenario & { incident: Incident | null })[]>([]);
   const [loading, setLoading] = useState(true);
+  const [activeGroup, setActiveGroup] = useState<'QBITE' | 'NEXUS_LEGACY'>('QBITE');
   const [resetTarget, setResetTarget] = useState<string | null>(null);
-  const [resetting, setResetting] = useState(false);
+  const [resetAllConfirmOpen, setResetAllConfirmOpen] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [faultType, setFaultType] = useState<SimulatedFaultType>('SERVICE_OUTAGE');
+  const [targetService, setTargetService] = useState<string>('order-api');
+  const [faultResult, setFaultResult] = useState<SimulatedFaultResult | null>(null);
 
   const loadScenarios = useCallback(async () => {
     setLoading(true);
@@ -33,7 +64,7 @@ export function ScenarioLabPage({
       const res = await nexusApi.listScenarios();
       setScenarios(res.scenarios);
     } catch (err) {
-      onToast('error', 'Failed to load scenarios', err instanceof Error ? err.message : undefined);
+      onToast('error', 'Failed to load Incident Injection Lab', err instanceof Error ? err.message : undefined);
     } finally {
       setLoading(false);
     }
@@ -43,9 +74,49 @@ export function ScenarioLabPage({
     void loadScenarios();
   }, [loadScenarios]);
 
-  const handleConfirmReset = async () => {
+  const handleInjectQBite = async (incidentId: string) => {
+    setBusyId(incidentId);
+    try {
+      const res = await nexusApi.injectQBiteScenario(incidentId, operatorName);
+      onToast('warning', `${incidentId} Injected`, res.message);
+      await Promise.all([loadScenarios(), onRefreshShell()]);
+    } catch (err) {
+      onToast('error', 'Fault injection failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleResetQBiteSingle = async (incidentId: string) => {
+    setBusyId(incidentId);
+    try {
+      const res = await nexusApi.resetQBiteScenario(incidentId, operatorName);
+      onToast('success', `${incidentId} Restored Healthy`, res.message);
+      await Promise.all([loadScenarios(), onRefreshShell()]);
+    } catch (err) {
+      onToast('error', 'Reset failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleResetAllQBite = async () => {
+    setBusyId('RESET_ALL');
+    try {
+      const res = await nexusApi.resetAllQBite(operatorName);
+      onToast('success', 'All QBite Scenarios Restored', res.message);
+      setResetAllConfirmOpen(false);
+      await Promise.all([loadScenarios(), onRefreshShell()]);
+    } catch (err) {
+      onToast('error', 'Failed to reset all QBite scenarios', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConfirmLegacyReset = async () => {
     if (!resetTarget) return;
-    setResetting(true);
+    setBusyId(resetTarget);
     try {
       const res = await nexusApi.resetScenario(resetTarget, operatorName);
       onToast('success', `${resetTarget} reset independently`, res.message);
@@ -54,9 +125,33 @@ export function ScenarioLabPage({
     } catch (err) {
       onToast('error', 'Scenario reset failed', err instanceof Error ? err.message : undefined);
     } finally {
-      setResetting(false);
+      setBusyId(null);
     }
   };
+
+  const handleTriggerFault = async () => {
+    setBusyId('FAULT_SIM');
+    try {
+      const res = await nexusApi.triggerSimulatedFault({
+        faultType,
+        targetService,
+        actor: operatorName,
+      });
+      setFaultResult(res);
+      onToast('warning', `${faultType} Injected on ${targetService}`, res.message);
+      await Promise.all([loadScenarios(), onRefreshShell()]);
+    } catch (err) {
+      onToast('error', 'Simulated fault injection failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const qbiteScenarios = scenarios.filter((s) => s.enterpriseGroup === 'QBITE' || s.incidentId.startsWith('INC-QB'));
+  const legacyScenarios = scenarios.filter(
+    (s) => s.enterpriseGroup === 'NEXUS_LEGACY' || (!s.incidentId.startsWith('INC-QB') && s.enterpriseGroup !== 'QBITE')
+  );
+  const visibleScenarios = activeGroup === 'QBITE' ? qbiteScenarios : legacyScenarios;
 
   return (
     <div className="space-y-6">
@@ -64,14 +159,138 @@ export function ScenarioLabPage({
         <div className="space-y-1">
           <div className="flex items-center gap-2 text-xs font-mono text-cyan-400">
             <FlaskConical className="w-3.5 h-3.5" />
-            <span>NEXUS SCENARIO LAB · 5 INTERACTIVE SYNTHETIC INCIDENTS</span>
+            <span>QBITE INCIDENT INJECTION LAB · SYNTHETIC FAULT SIMULATOR</span>
           </div>
-          <h2 className="text-lg font-semibold text-white">Enterprise Incident Demonstration Scenarios</h2>
+          <h2 className="text-lg font-semibold text-white">Deliberate Failure Injection &amp; Scenario Benchmarks</h2>
           <p className="text-xs text-slate-400 max-w-3xl">
-            Each scenario operates independently with synthetic logs, telemetry snapshots, investigation targets, and
-            recovery verification criteria. Reset any scenario cleanly without overwriting unrelated custom incidents.
+            Inject realistic QBite smart cafeteria outages into virtual infrastructure services, inspect degraded logs &amp;
+            workflows, run AI Investigation, or reset individual scenarios cleanly.
           </p>
         </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0 text-xs">
+          <div className="flex items-center gap-1 p-1 rounded-lg border border-slate-800 bg-[#070B14]">
+            <button
+              type="button"
+              onClick={() => setActiveGroup('QBITE')}
+              className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
+                activeGroup === 'QBITE' ? 'bg-blue-600/20 text-cyan-300' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              QBite Scenarios ({qbiteScenarios.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveGroup('NEXUS_LEGACY')}
+              className={`px-3 py-1.5 rounded-md font-medium transition-colors ${
+                activeGroup === 'NEXUS_LEGACY' ? 'bg-blue-600/20 text-cyan-300' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Legacy Benchmarks ({legacyScenarios.length})
+            </button>
+          </div>
+
+          {activeGroup === 'QBITE' && (
+            <button
+              type="button"
+              disabled={busyId !== null}
+              onClick={() => setResetAllConfirmOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 font-medium disabled:opacity-50"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset All QBite Healthy</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Multi-Fault Correlated Simulation Generator */}
+      <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+          <div>
+            <div className="text-xs font-mono text-amber-300">
+              REALISTIC FAULT GENERATOR · SIMULATION MODE ONLY
+            </div>
+            <h3 className="text-sm font-semibold text-white mt-0.5">
+              Generate Custom QBite Fault + Correlated Multi-Service Logs + IT Ticket
+            </h3>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 flex-1 max-w-2xl text-xs">
+            <select
+              aria-label="Simulated fault type"
+              value={faultType}
+              onChange={(e) => setFaultType(e.target.value as SimulatedFaultType)}
+              className="rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-slate-100"
+            >
+              {FAULT_TYPES.map((f) => (
+                <option key={f.value} value={f.value}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Target QBite service"
+              value={targetService}
+              onChange={(e) => setTargetService(e.target.value)}
+              className="rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 font-mono text-slate-100"
+            >
+              {QBITE_SERVICES.map((svc) => (
+                <option key={svc} value={svc}>
+                  {svc}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={busyId !== null}
+              onClick={() => void handleTriggerFault()}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium disabled:opacity-50 whitespace-nowrap"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              <span>{busyId === 'FAULT_SIM' ? 'Injecting...' : 'Inject Simulated Fault'}</span>
+            </button>
+          </div>
+        </div>
+
+        {faultResult && (
+          <div className="rounded-lg border border-cyan-500/40 bg-[#070B14] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2 font-mono">
+                <span className="text-cyan-400 font-semibold">{faultResult.incident.id}</span>
+                <span className="text-slate-500">·</span>
+                <span className="text-amber-300">{faultResult.ticket.id}</span>
+                <span className="text-slate-500">·</span>
+                <span className="text-slate-300">
+                  {faultResult.targetService} ↔ {faultResult.correlatedService} ({faultResult.logs.length} log bundles)
+                </span>
+              </div>
+              <p className="text-slate-200">{faultResult.message}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onNavigate('triage', faultResult.incident.id)}
+                className="px-3 py-1.5 rounded-lg border border-slate-700 bg-[#0B1220] hover:bg-slate-800 text-slate-200"
+              >
+                AI Triage
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('investigation', faultResult.incident.id)}
+                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium"
+              >
+                Investigate
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('root-cause', faultResult.incident.id)}
+                className="px-3 py-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-200"
+              >
+                Root-Cause Map
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {loading ? (
@@ -82,8 +301,10 @@ export function ScenarioLabPage({
         </div>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-          {scenarios.map((sc) => {
+          {visibleScenarios.map((sc) => {
             const currentStatus = sc.incident?.status || 'OPEN';
+            const isQBite = activeGroup === 'QBITE';
+            const isInjected = sc.injectionStatus === 'INJECTED' || (currentStatus !== 'RESOLVED' && currentStatus !== 'CLOSED');
             return (
               <div key={sc.incidentId} className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 flex flex-col justify-between gap-4">
                 <div className="space-y-4">
@@ -100,40 +321,66 @@ export function ScenarioLabPage({
                       </div>
                       <h3 className="text-base font-semibold text-white mt-1">{sc.name}</h3>
                     </div>
-                    <span className={`text-xs font-medium shrink-0 ${statusTextClass(currentStatus)}`}>
-                      {statusLabel(currentStatus)}
-                    </span>
+                    <div className="text-right shrink-0">
+                      <span className={`text-xs font-medium block ${statusTextClass(currentStatus)}`}>
+                        {statusLabel(currentStatus)}
+                      </span>
+                      {isQBite && (
+                        <span
+                          className={`text-[10px] font-mono ${
+                            isInjected ? 'text-rose-400' : 'text-emerald-400'
+                          }`}
+                        >
+                          {sc.injectionStatus || (isInjected ? 'INJECTED' : 'HEALTHY')}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="text-xs space-y-1.5">
                     <p className="text-slate-200">
                       <span className="text-slate-400">Business impact:</span> {sc.businessImpact}
                     </p>
+                    {sc.affectedWorkflows?.length > 0 && (
+                      <p className="text-amber-300/90 text-[11px]">
+                        Affected Workflows: {sc.affectedWorkflows.join(' · ')}
+                      </p>
+                    )}
                     <p className="text-slate-400">{sc.technicalDescription}</p>
                   </div>
 
                   {/* Synthetic Telemetry Strip */}
-                  <div className="grid grid-cols-4 gap-2 rounded-lg border border-slate-800 bg-[#070B14] p-3 text-xs">
+                  <div className="grid grid-cols-5 gap-2 rounded-lg border border-slate-800 bg-[#070B14] p-3 text-xs">
                     <div>
-                      <span className="text-[11px] text-slate-500 block">Health</span>
+                      <span className="text-[10px] text-slate-500 block">Health</span>
                       <span className="font-mono text-slate-200">{sc.syntheticTelemetry.healthStatus || '—'}</span>
                     </div>
                     <div>
-                      <span className="text-[11px] text-slate-500 block">HTTP</span>
+                      <span className="text-[10px] text-slate-500 block">HTTP</span>
                       <span className="font-mono tabular-nums text-slate-200">
                         {sc.syntheticTelemetry.httpCode ?? '—'}
                       </span>
                     </div>
                     <div>
-                      <span className="text-[11px] text-slate-500 block">CPU</span>
+                      <span className="text-[10px] text-slate-500 block">Latency</span>
                       <span className="font-mono tabular-nums text-slate-200">
-                        {sc.syntheticTelemetry.cpuPercent !== undefined ? `${sc.syntheticTelemetry.cpuPercent}%` : '—'}
+                        {sc.syntheticTelemetry.responseTimeMs !== undefined
+                          ? `${sc.syntheticTelemetry.responseTimeMs}ms`
+                          : '—'}
                       </span>
                     </div>
                     <div>
-                      <span className="text-[11px] text-slate-500 block">Memory</span>
+                      <span className="text-[10px] text-slate-500 block">Error %</span>
                       <span className="font-mono tabular-nums text-slate-200">
-                        {sc.syntheticTelemetry.memoryPercent !== undefined ? `${sc.syntheticTelemetry.memoryPercent}%` : '—'}
+                        {sc.syntheticTelemetry.errorRatePercent !== undefined
+                          ? `${sc.syntheticTelemetry.errorRatePercent}%`
+                          : '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-500 block">CPU</span>
+                      <span className="font-mono tabular-nums text-slate-200">
+                        {sc.syntheticTelemetry.cpuPercent !== undefined ? `${sc.syntheticTelemetry.cpuPercent}%` : '—'}
                       </span>
                     </div>
                   </div>
@@ -153,7 +400,7 @@ export function ScenarioLabPage({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                     <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3 space-y-1.5">
                       <p className="font-medium text-slate-300 flex items-center gap-1.5">
-                        <Brain className="w-3.5 h-3.5 text-cyan-400" />
+                        <Brain className="w-3.5 h-3.5 text-violet-400" />
                         <span>Expected Investigation Goals</span>
                       </p>
                       <ul className="space-y-1 text-[11px] text-slate-400 list-disc pl-4">
@@ -178,43 +425,73 @@ export function ScenarioLabPage({
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-800">
                   <div className="flex flex-wrap items-center gap-2">
+                    {isQBite && (
+                      <button
+                        type="button"
+                        disabled={busyId === sc.incidentId}
+                        onClick={() => void handleInjectQBite(sc.incidentId)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-medium text-white transition-colors disabled:opacity-50"
+                      >
+                        <Zap className="w-3.5 h-3.5" />
+                        <span>{busyId === sc.incidentId ? 'Working...' : 'Inject Incident'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('investigation', sc.incidentId)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white transition-colors"
+                    >
+                      <Brain className="w-3.5 h-3.5" />
+                      <span>Investigate</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => onLaunchMissionMode(sc.incidentId)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white transition-colors"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 text-xs font-medium text-violet-200 transition-colors"
                     >
                       <Play className="w-3.5 h-3.5" />
                       <span>Mission Mode</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => onNavigate('investigation', sc.incidentId)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-xs font-medium text-slate-200 transition-colors"
-                    >
-                      <Brain className="w-3.5 h-3.5 text-cyan-400" />
-                      <span>Investigate</span>
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => onNavigate('root-cause', sc.incidentId)}
                       className="px-3 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-xs text-slate-300 transition-colors"
                     >
-                      Root-Cause Map
+                      Root-Cause
                     </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setResetTarget(sc.incidentId)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 hover:border-amber-500/50 text-xs text-slate-300 hover:text-amber-300 transition-colors"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Reset {sc.incidentId}</span>
-                  </button>
+                  {isQBite ? (
+                    <button
+                      type="button"
+                      disabled={busyId === sc.incidentId}
+                      onClick={() => void handleResetQBiteSingle(sc.incidentId)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-500/40 hover:bg-emerald-500/10 text-xs text-emerald-300 transition-colors disabled:opacity-50"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reset Healthy</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setResetTarget(sc.incidentId)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 hover:border-amber-500/50 text-xs text-slate-300 hover:text-amber-300 transition-colors"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reset {sc.incidentId}</span>
+                    </button>
+                  )}
                 </div>
               </div>
             );
           })}
+        </div>
+      )}
+
+      {visibleScenarios.length === 0 && !loading && (
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-8 text-center text-xs text-slate-400">
+          <AlertTriangle className="w-6 h-6 text-amber-400 mx-auto mb-2" />
+          No scenarios available in this category.
         </div>
       )}
 
@@ -223,9 +500,19 @@ export function ScenarioLabPage({
         title={`Reset ${resetTarget || ''} to Synthetic Baseline?`}
         description="This independently restores only the selected demo scenario's incident state, baseline logs, and seeded artifacts without affecting custom incidents or other scenarios."
         confirmLabel="Reset Scenario"
-        busy={resetting}
+        busy={Boolean(busyId)}
         onCancel={() => setResetTarget(null)}
-        onConfirm={handleConfirmReset}
+        onConfirm={handleConfirmLegacyReset}
+      />
+
+      <ConfirmModal
+        open={resetAllConfirmOpen}
+        title="Reset All QBite Services & Scenarios to Healthy Baseline?"
+        description="Restores all 6 QBite virtual services to HEALTHY, resets workflows to OPERATIONAL, and clears active injected outages for INC-QB001..INC-QB006 cleanly so you can re-inject anytime."
+        confirmLabel="Reset All QBite Healthy"
+        busy={busyId === 'RESET_ALL'}
+        onCancel={() => setResetAllConfirmOpen(false)}
+        onConfirm={handleResetAllQBite}
       />
     </div>
   );

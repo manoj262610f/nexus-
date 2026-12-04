@@ -60,7 +60,7 @@ export function ApprovalsPage({ operatorName, onNavigate, onToast, onDataChanged
           note || 'Approved via Approval Center confirmation modal.',
           operatorName
         );
-        onToast('success', `Approved ${approval.id}`, 'Ready for simulated execution in Recovery Orchestrator.');
+        onToast('success', `Approved ${approval.id}`, 'Ready for simulated execution in Runbook Execution.');
       } else if (decision === 'reject') {
         await nexusApi.rejectAction(approval.id, note || 'Rejected by demo operator.', operatorName);
         onToast('warning', `Rejected ${approval.id}`, 'Simulated execution remains blocked.');
@@ -240,7 +240,7 @@ export function ApprovalsPage({ operatorName, onNavigate, onToast, onDataChanged
                         onClick={() => onNavigate('recovery', apr.incidentId)}
                         className="text-cyan-400 hover:text-cyan-300 font-medium"
                       >
-                        Go to Recovery Orchestrator →
+                        Open Runbook Execution →
                       </button>
                     )}
                     {apr.status === 'MORE_EVIDENCE_REQUESTED' && (

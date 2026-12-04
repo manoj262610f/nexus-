@@ -1,4 +1,4 @@
-import { ArrowRight, Play, ShieldCheck, Terminal, Building2 } from 'lucide-react';
+import { ArrowRight, Building2, Play, ShieldCheck, Terminal, UtensilsCrossed } from 'lucide-react';
 import { useState } from 'react';
 
 interface EntryScreenProps {
@@ -16,9 +16,9 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
         <div className="lg:col-span-7 space-y-6">
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-cyan-400 tracking-wide">
             <ShieldCheck className="w-4 h-4" />
-            <span>NEXUS MART Synthetic Enterprise Simulation</span>
+            <span>QBite – SVCE Smart Cafe Synthetic Simulation</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono">{storageMode === 'CLOUDFLARE_D1' ? 'D1 Persistence' : 'Demo Preview Mode'}</span>
+            <span className="font-mono">{storageMode === 'CLOUDFLARE_D1' ? 'D1 Persistence' : 'Simulation Mode'}</span>
           </div>
 
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white leading-tight [text-wrap:balance]">
@@ -33,35 +33,35 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
           </p>
 
           <p className="text-sm sm:text-base text-slate-400 leading-relaxed max-w-xl">
-            Interactive incident intelligence simulation for the fictional online retailer{' '}
-            <span className="text-slate-200 font-medium">NEXUS MART</span>. Inspect diagnostic logs, evaluate
-            evidence-grounded hypotheses, review risk-gated recovery plans, and verify outcomes across 6 virtual
-            services and 5 interactive scenarios.
+            Enterprise IT incident intelligence platform demonstrated on{' '}
+            <span className="text-slate-200 font-medium">QBite – SVCE Smart Cafe</span>. Investigate Student, Kitchen,
+            and Administrator workflow disruptions across 6 interconnected virtual services and 6 injectable QBite
+            failure scenarios (plus 5 legacy benchmark scenarios).
           </p>
 
-          <div className="rounded-lg border border-slate-800 bg-[#0B1220] p-4 flex items-start gap-3">
-            <Building2 className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+          <div className="rounded-lg border border-amber-500/30 bg-[#0B1220] p-4 flex items-start gap-3">
+            <Building2 className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
             <div className="text-xs text-slate-300 space-y-1">
-              <p className="font-medium text-white">Simulated Enterprise Disclosure</p>
+              <p className="font-medium text-white">Simulated Enterprise &amp; Integration Disclosure</p>
               <p className="text-slate-400">
-                All infrastructure nodes, diagnostic logs, telemetry metrics, and recovery executions belong exclusively
-                to the simulated NEXUS MART demo environment and do not connect to external live production systems.
+                QBite live integration is prepared but not connected. All virtual services, diagnostic logs, telemetry
+                streams, and recovery executions in this environment use synthetic demonstration data.
               </p>
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-800/80">
             <div>
-              <p className="text-xs font-medium text-slate-400">Evidence Discipline</p>
-              <p className="text-sm text-slate-200 mt-1">Separates observed log facts from AI hypotheses</p>
+              <p className="text-xs font-medium text-slate-400">9-Stage AI Engine</p>
+              <p className="text-sm text-slate-200 mt-1">Separates observed facts, missing evidence, and hypotheses</p>
             </div>
             <div>
               <p className="text-xs font-medium text-slate-400">Human Approval Gate</p>
-              <p className="text-sm text-slate-200 mt-1">Plan hash validation &amp; operator sign-off required</p>
+              <p className="text-sm text-slate-200 mt-1">SHA-256 plan hash validation &amp; operator sign-off</p>
             </div>
             <div>
-              <p className="text-xs font-medium text-slate-400">Independent Verify</p>
-              <p className="text-sm text-slate-200 mt-1">Post-execution checks validate health transition</p>
+              <p className="text-xs font-medium text-slate-400">Verified Recovery</p>
+              <p className="text-sm text-slate-200 mt-1">Before/after HTTP, latency, and error-rate verification</p>
             </div>
           </div>
         </div>
@@ -69,9 +69,13 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
         <div className="lg:col-span-5">
           <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-6 sm:p-8 space-y-6">
             <div>
+              <div className="flex items-center gap-2 text-xs font-mono text-violet-400 mb-1">
+                <UtensilsCrossed className="w-3.5 h-3.5" />
+                <span>PRIMARY ENTERPRISE · QBITE SVCE</span>
+              </div>
               <h2 className="text-lg font-semibold text-white">Intelligence Command Centre</h2>
               <p className="text-xs text-slate-400 mt-1">
-                Select a demo operator identity to enter Command Center or launch guided hackathon Mission Mode.
+                Enter an operator identity to explore the 21 enterprise operations modules or launch the guided QBite Mission Mode.
               </p>
             </div>
 
@@ -92,13 +96,17 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
 
               <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3.5 space-y-2 text-xs">
                 <div className="flex items-center justify-between text-slate-300">
-                  <span className="text-slate-400">Workspace</span>
-                  <span className="font-mono text-cyan-400">NEXUS MART (SIMULATED)</span>
+                  <span className="text-slate-400">Primary Enterprise</span>
+                  <span className="font-mono text-cyan-400">QBite – SVCE Smart Cafe</span>
+                </div>
+                <div className="flex items-center justify-between text-slate-300">
+                  <span className="text-slate-400">Live QBite Connector</span>
+                  <span className="font-mono text-amber-400">Prepared · Not Connected</span>
                 </div>
                 <div className="flex items-center justify-between text-slate-300">
                   <span className="text-slate-400">Persistence Adapter</span>
                   <span className="font-mono text-slate-200">
-                    {storageMode === 'CLOUDFLARE_D1' ? 'Cloudflare D1' : 'Demo Snapshot Adapter'}
+                    {storageMode === 'CLOUDFLARE_D1' ? 'Cloudflare D1' : 'Demo Snapshot Store'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-slate-300">
@@ -124,10 +132,10 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
               <button
                 type="button"
                 onClick={() => onEnter(operatorName.trim() || 'Alex Rivera (Demo SRE Lead)', true)}
-                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-sm font-medium text-cyan-300 transition-colors"
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 text-sm font-medium text-violet-200 transition-colors"
               >
-                <Play className="w-4 h-4" />
-                <span>Launch Mission Mode (10-Step Demo)</span>
+                <Play className="w-4 h-4 text-violet-400" />
+                <span>Launch Mission Mode (QBite Demo)</span>
               </button>
             </div>
           </div>

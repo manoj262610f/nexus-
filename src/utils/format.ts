@@ -6,6 +6,8 @@ import type {
   RiskLevel,
   ServiceHealthStatus,
   SimulationEnvironmentMode,
+  TicketPriority,
+  TicketStatus,
   VerificationOutcome,
 } from '../types/nexus';
 
@@ -167,6 +169,14 @@ export function actionTypeLabel(actionType: RecoveryActionType): string {
       return 'Simulated Cache Clear';
     case 'SIMULATED_CONNECTION_RETRY':
       return 'Simulated Connection Pool Recovery';
+    case 'SIMULATED_KITCHEN_RESYNC':
+      return 'Simulated Kitchen Queue Resync';
+    case 'SIMULATED_MENU_SYNC_REFRESH':
+      return 'Simulated Menu Sync Refresh';
+    case 'SIMULATED_NOTIFICATION_RETRY':
+      return 'Simulated Notification Replay';
+    case 'SIMULATED_LATENCY_MITIGATION':
+      return 'Simulated Latency Mitigation';
     case 'SIMULATED_HEALTH_CHECK':
       return 'Simulated Health Check';
     case 'SIMULATED_AVAILABILITY_VERIFY':
@@ -176,7 +186,55 @@ export function actionTypeLabel(actionType: RecoveryActionType): string {
   }
 }
 
+export function workflowStatusTextClass(status: 'OPERATIONAL' | 'DEGRADED' | 'DISRUPTED'): string {
+  switch (status) {
+    case 'OPERATIONAL':
+      return 'text-emerald-400';
+    case 'DEGRADED':
+      return 'text-amber-400';
+    case 'DISRUPTED':
+      return 'text-rose-400';
+  }
+}
+
 export function verificationOutcomeTextClass(outcome: VerificationOutcome | undefined, passed: boolean): string {
   if (outcome === 'INCONCLUSIVE') return 'text-amber-400';
   return outcome === 'VERIFIED' || (!outcome && passed) ? 'text-emerald-400' : 'text-rose-400';
+}
+
+export function ticketStatusLabel(status: TicketStatus): string {
+  return status.replace(/_/g, ' ');
+}
+
+export function ticketStatusTextClass(status: TicketStatus): string {
+  switch (status) {
+    case 'RESOLVED':
+      return 'text-emerald-400';
+    case 'FAILED':
+    case 'REJECTED':
+    case 'ESCALATED':
+      return 'text-rose-400';
+    case 'AWAITING_APPROVAL':
+    case 'EXECUTING':
+    case 'VERIFYING':
+      return 'text-amber-400';
+    case 'INVESTIGATING':
+    case 'TRIAGED':
+      return 'text-cyan-400';
+    default:
+      return 'text-slate-300';
+  }
+}
+
+export function priorityTextClass(priority: TicketPriority): string {
+  switch (priority) {
+    case 'P1':
+      return 'text-rose-400';
+    case 'P2':
+      return 'text-amber-400';
+    case 'P3':
+      return 'text-cyan-400';
+    case 'P4':
+      return 'text-slate-400';
+  }
 }

@@ -86,6 +86,10 @@ CREATE TABLE IF NOT EXISTS recovery_plans (
     'SIMULATED_WORKLOAD_THROTTLE',
     'SIMULATED_CACHE_CLEAR',
     'SIMULATED_CONNECTION_RETRY',
+    'SIMULATED_KITCHEN_RESYNC',
+    'SIMULATED_MENU_SYNC_REFRESH',
+    'SIMULATED_NOTIFICATION_RETRY',
+    'SIMULATED_LATENCY_MITIGATION',
     'SIMULATED_HEALTH_CHECK',
     'SIMULATED_AVAILABILITY_VERIFY',
     'SIMULATED_MONITOR_ONLY'
@@ -142,10 +146,14 @@ CREATE TABLE IF NOT EXISTS execution_records (
   recovery_plan_id TEXT NOT NULL,
   approval_id TEXT NOT NULL,
   action_type TEXT NOT NULL,
+  runbook_id TEXT,
   simulated INTEGER NOT NULL DEFAULT 1 CHECK (simulated = 1),
-  status TEXT NOT NULL CHECK (status IN ('SUCCESS', 'FAILED', 'PARTIAL_SUCCESS')),
+  status TEXT NOT NULL CHECK (status IN ('SUCCESS', 'FAILED', 'PARTIAL_SUCCESS', 'CANCELLED', 'ROLLED_BACK')),
+  cancelled INTEGER NOT NULL DEFAULT 0,
+  rolled_back INTEGER NOT NULL DEFAULT 0,
   started_at TEXT NOT NULL,
   completed_at TEXT NOT NULL,
+  step_results_json TEXT NOT NULL DEFAULT '[]',
   execution_logs_json TEXT NOT NULL DEFAULT '[]',
   verification_json TEXT NOT NULL,
   FOREIGN KEY (incident_id) REFERENCES incidents(id) ON DELETE CASCADE,
@@ -188,3 +196,75 @@ CREATE TABLE IF NOT EXISTS enterprise_state (
   environment_mode TEXT NOT NULL CHECK (environment_mode IN ('NORMAL', 'INCIDENT', 'RECOVERED')),
   updated_at TEXT NOT NULL
 );
+
+-- 10. Predefined & Admin Runbook Library (PS 2.1)
+CREATE TABLE IF NOT EXISTS runbooks (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  category TEXT NOT NULL,
+  target_services_json TEXT NOT NULL DEFAULT '[]',
+  trigger_conditions_json TEXT NOT NULL DEFAULT '[]',
+  preconditions_json TEXT NOT NULL DEFAULT '[]',
+  diagnostic_steps_json TEXT NOT NULL DEFAULT '[]',
+  recovery_actions_json TEXT NOT NULL DEFAULT '[]',
+  action_type TEXT NOT NULL,
+  risk_level TEXT NOT NULL,
+  approval_policy TEXT NOT NULL,
+  expected_results TEXT NOT NULL,
+  verification_criteria_json TEXT NOT NULL DEFAULT '[]',
+  rollback_instructions TEXT NOT NULL,
+  is_custom INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+
+-- 11. AI Triage Records (PS 2.1)
+CREATE TABLE IF NOT EXISTS triage_results (
+  id TEXT PRIMARY KEY,
+  incident_id TEXT NOT NULL,
+  detected_issue TEXT NOT NULL,
+  category TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  priority TEXT NOT NULL,
+  affected_service TEXT NOT NULL,
+  business_impact TEXT NOT NULL,
+  confidence_score INTEGER NOT NULL,
+  evidence_summary TEXT NOT NULL,
+  recommended_next_action TEXT NOT NULL,
+  recommended_runbook_id TEXT,
+  provider TEXT NOT NULL,
+  auto_processed INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (incident_id) REFERENCES incidents(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_triage_incident ON triage_results(incident_id);
+
+-- 12. IT Tickets with Automatic Workflow Sync (PS 2.1)
+CREATE TABLE IF NOT EXISTS tickets (
+  id TEXT PRIMARY KEY,
+  incident_id TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL,
+  category TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  priority TEXT NOT NULL,
+  status TEXT NOT NULL,
+  assigned_team TEXT NOT NULL,
+  assigned_operator TEXT NOT NULL,
+  affected_service TEXT NOT NULL,
+  ai_diagnosis TEXT,
+  selected_runbook_id TEXT,
+  selected_runbook_name TEXT,
+  approval_status TEXT NOT NULL,
+  execution_status TEXT NOT NULL,
+  verification_result TEXT,
+  resolution_notes TEXT,
+  activity_history_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  FOREIGN KEY (incident_id) REFERENCES incidents(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status);
+CREATE INDEX IF NOT EXISTS idx_tickets_priority ON tickets(priority);

@@ -1,25 +1,32 @@
 import {
+  Activity,
   ArrowLeft,
   ArrowRight,
   Brain,
   Check,
   CheckCircle2,
+  FlaskConical,
+  GitBranch,
   Pause,
   Play,
+  PlugZap,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { ToastMessage } from '../components/Toast';
 import { nexusApi } from '../services/api';
 import type {
+  ApprovalRecord,
   EnterpriseSnapshot,
+  ExecutionRecord,
+  IncidentAnalysisData,
   IncidentDetailBundle,
   InvestigationRecord,
   RecoveryPlan,
-  ApprovalRecord,
-  ExecutionRecord,
+  RunbookRecommendation,
 } from '../types/nexus';
 import {
   approvalStatusLabel,
@@ -27,7 +34,10 @@ import {
   serviceHealthTextClass,
   severityTextClass,
   statusLabel,
+  ticketStatusLabel,
+  ticketStatusTextClass,
   verificationOutcomeTextClass,
+  workflowStatusTextClass,
 } from '../utils/format';
 
 interface MissionModeViewProps {
@@ -40,16 +50,34 @@ interface MissionModeViewProps {
 }
 
 const MISSION_STEPS = [
-  '1. Enterprise',
-  '2. Incident',
-  '3. Evidence',
-  '4. Investigation',
-  '5. Intelligence',
-  '6. Recovery Plan',
-  '7. Human Approval',
-  '8. Execution',
-  '9. Verification',
-  '10. Audit',
+  '1. QBite Context',
+  '2. 6 Services',
+  '3. Inject Fault',
+  '4. Degraded State',
+  '5. Telemetry/Logs',
+  '6. AI Investigation',
+  '7. Root-Cause',
+  '8. Correlations',
+  '9. Recovery Plan',
+  '10. Human Approval',
+  '11. Execution',
+  '12. Before/After',
+  '13. Audit Trail',
+  '14. Readiness',
+];
+
+const ALL_WALKTHROUGH_IDS = [
+  'INC-QB001',
+  'INC-QB002',
+  'INC-QB003',
+  'INC-QB004',
+  'INC-QB005',
+  'INC-QB006',
+  'INC-1001',
+  'INC-1002',
+  'INC-1003',
+  'INC-1004',
+  'INC-1005',
 ];
 
 export function MissionModeView({
@@ -60,18 +88,30 @@ export function MissionModeView({
   onRefreshShell,
   onToast,
 }: MissionModeViewProps) {
-  const [scenarioId, setScenarioId] = useState(initialIncidentId || 'INC-1001');
+  const defaultId = initialIncidentId || 'INC-QB001';
+  const [scenarioId, setScenarioId] = useState(defaultId);
   const [stepIndex, setStepIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [bundle, setBundle] = useState<IncidentDetailBundle | null>(null);
+  const [analysisData, setAnalysisData] = useState<IncidentAnalysisData | null>(null);
+  const [recommendation, setRecommendation] = useState<RunbookRecommendation | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+
+  const isQBiteScenario = scenarioId.startsWith('INC-QB');
+  const isCustomLiveScenario = !ALL_WALKTHROUGH_IDS.includes(scenarioId);
 
   const loadBundle = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await nexusApi.getIncidentDetail(scenarioId);
+      const [data, analysis, recRes] = await Promise.all([
+        nexusApi.getIncidentDetail(scenarioId),
+        nexusApi.getAnalysis(scenarioId).catch(() => null),
+        nexusApi.recommendRunbook(scenarioId).catch(() => null),
+      ]);
       setBundle(data);
+      setAnalysisData(analysis);
+      setRecommendation(recRes?.recommendation ?? null);
     } catch (err) {
       onToast('error', 'Mission Mode failed to load scenario', err instanceof Error ? err.message : undefined);
     } finally {
@@ -83,14 +123,35 @@ export function MissionModeView({
     void loadBundle();
   }, [loadBundle]);
 
-  const latestInv: InvestigationRecord | null = bundle?.investigations[0] ?? null;
-  const latestPlan: RecoveryPlan | null = bundle?.recoveryPlans[0] ?? null;
+  const latestInv: InvestigationRecord | null = bundle?.investigations?.[0] ?? null;
+  const observedEvidence = latestInv?.report?.observedEvidence ?? [];
+  const missingInformation = latestInv?.report?.missingInformation ?? [];
+  const hypotheses = latestInv?.report?.hypotheses ?? [];
+  const latestPlan: RecoveryPlan | null = bundle?.recoveryPlans?.[0] ?? null;
   const latestApproval: ApprovalRecord | null = latestPlan
-    ? bundle?.approvals.find((a) => a.recoveryPlanId === latestPlan.id) ?? null
+    ? bundle?.approvals?.find((a) => a.recoveryPlanId === latestPlan.id) ?? null
     : null;
   const latestExecution: ExecutionRecord | null = latestPlan
-    ? bundle?.executions.find((e) => e.recoveryPlanId === latestPlan.id) ?? null
+    ? bundle?.executions?.find((e) => e.recoveryPlanId === latestPlan.id) ?? null
     : null;
+
+  const handleInjectScenario = async () => {
+    setBusy(true);
+    try {
+      if (isQBiteScenario) {
+        const res = await nexusApi.injectQBiteScenario(scenarioId, operatorName);
+        onToast('warning', `Injected ${scenarioId}`, res.message);
+      } else {
+        await nexusApi.resetScenario(scenarioId, operatorName);
+        onToast('warning', `Activated ${scenarioId}`);
+      }
+      await Promise.all([loadBundle(), onRefreshShell()]);
+    } catch (err) {
+      onToast('error', 'Failed to inject scenario', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleRunInvestigation = async (useDemoFallback: boolean) => {
     setBusy(true);
@@ -105,12 +166,37 @@ export function MissionModeView({
     }
   };
 
+  const handleTriggerLiveDemo = async () => {
+    setBusy(true);
+    try {
+      const res = await nexusApi.triggerLiveDemo(operatorName);
+      setScenarioId(res.incident.id);
+      setStepIndex(3);
+      await nexusApi.runTriage(res.incident.id, operatorName, true);
+      await onRefreshShell();
+      onToast(
+        'success',
+        `Live Demo Triggered (${res.incident.id})`,
+        `Ticket ${res.ticket.id} created & auto-triaged from simulated student order failure.`
+      );
+    } catch (err) {
+      onToast('error', 'Live demo trigger failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleCreatePlan = async () => {
     setBusy(true);
     try {
-      await nexusApi.createRecoveryPlan(scenarioId, undefined, operatorName);
+      const rb = recommendation?.preconditionsSatisfied ? recommendation.selectedRunbook : null;
+      await nexusApi.createRecoveryPlan(scenarioId, rb?.actionType, operatorName, rb?.id);
       await Promise.all([loadBundle(), onRefreshShell()]);
-      onToast('success', `Recovery plan queued for approval (${scenarioId})`);
+      onToast(
+        'success',
+        `Recovery plan queued for approval (${scenarioId})`,
+        rb ? `Linked library runbook ${rb.id}` : undefined
+      );
     } catch (err) {
       onToast('error', 'Could not create recovery plan', err instanceof Error ? err.message : undefined);
     } finally {
@@ -122,7 +208,7 @@ export function MissionModeView({
     if (!latestApproval) return;
     setBusy(true);
     try {
-      await nexusApi.approveAction(latestApproval.id, 'Authorized during Mission Mode walkthrough.', operatorName);
+      await nexusApi.approveAction(latestApproval.id, 'Authorized during QBite Mission Mode walkthrough.', operatorName);
       await Promise.all([loadBundle(), onRefreshShell()]);
       onToast('success', `Approved ${latestApproval.id}`);
     } catch (err) {
@@ -153,10 +239,14 @@ export function MissionModeView({
   const handleRestartScenario = async () => {
     setBusy(true);
     try {
-      await nexusApi.resetScenario(scenarioId, operatorName);
+      if (isQBiteScenario) {
+        await nexusApi.resetQBiteScenario(scenarioId, operatorName);
+      } else {
+        await nexusApi.resetScenario(scenarioId, operatorName);
+      }
       setStepIndex(0);
       await Promise.all([loadBundle(), onRefreshShell()]);
-      onToast('success', `Scenario ${scenarioId} reset to baseline`);
+      onToast('success', `Scenario ${scenarioId} restored cleanly`);
     } catch (err) {
       onToast('error', 'Reset failed', err instanceof Error ? err.message : undefined);
     } finally {
@@ -169,7 +259,7 @@ export function MissionModeView({
       {/* Mission Header */}
       <header className="border-b border-slate-800 bg-[#0B1220] px-6 py-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
-          <span className="font-mono text-xs text-cyan-400 font-semibold">NEXUS MISSION MODE</span>
+          <span className="font-mono text-xs text-violet-400 font-semibold">NEXUS MISSION MODE</span>
           <span className="text-slate-600" aria-hidden="true">|</span>
           <select
             value={scenarioId}
@@ -179,18 +269,49 @@ export function MissionModeView({
             }}
             className="rounded-lg border border-slate-700 bg-[#070B14] px-3 py-1.5 text-xs font-mono text-slate-100"
           >
-            {['INC-1001', 'INC-1002', 'INC-1003', 'INC-1004', 'INC-1005'].map((id) => (
-              <option key={id} value={id}>
-                {id}
-              </option>
-            ))}
+            {isCustomLiveScenario && (
+              <optgroup label="Active Live Demo Incident">
+                <option value={scenarioId}>{scenarioId} (Live Student Order Demo)</option>
+              </optgroup>
+            )}
+            <optgroup label="QBite – SVCE Smart Cafe (Primary)">
+              {['INC-QB001', 'INC-QB002', 'INC-QB003', 'INC-QB004', 'INC-QB005', 'INC-QB006'].map((id) => (
+                <option key={id} value={id}>
+                  {id}
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="NEXUS MART Legacy Benchmarks">
+              {['INC-1001', 'INC-1002', 'INC-1003', 'INC-1004', 'INC-1005'].map((id) => (
+                <option key={id} value={id}>
+                  {id}
+                </option>
+              ))}
+            </optgroup>
           </select>
           <span className="text-xs text-slate-400">
-            NEXUS MART Simulated Walkthrough · Step {stepIndex + 1} / {MISSION_STEPS.length}
+            Step {stepIndex + 1} / {MISSION_STEPS.length}
+            {bundle?.ticket && (
+              <>
+                {' · '}Ticket{' '}
+                <span className={`font-mono ${ticketStatusTextClass(bundle.ticket.status)}`}>
+                  {bundle.ticket.id} ({ticketStatusLabel(bundle.ticket.status)})
+                </span>
+              </>
+            )}
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleTriggerLiveDemo()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium disabled:opacity-50"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Trigger Live Student Order Demo</span>
+          </button>
           <button
             type="button"
             onClick={() => setPaused((p) => !p)}
@@ -206,7 +327,7 @@ export function MissionModeView({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-[#070B14] hover:border-amber-500/40 text-slate-200 disabled:opacity-50"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>Restart Scenario</span>
+            <span>{isQBiteScenario ? 'Reset Healthy' : 'Restart Scenario'}</span>
           </button>
           <button
             type="button"
@@ -221,15 +342,15 @@ export function MissionModeView({
 
       {/* Progress Strip */}
       <div className="border-b border-slate-800 bg-[#0B1220]/70 px-6 py-3 overflow-x-auto">
-        <div className="max-w-6xl mx-auto grid grid-cols-5 lg:grid-cols-10 gap-1.5">
+        <div className="max-w-7xl mx-auto grid grid-cols-7 lg:grid-cols-14 gap-1.5">
           {MISSION_STEPS.map((label, idx) => (
             <button
               key={label}
               type="button"
               onClick={() => !paused && setStepIndex(idx)}
-              className={`px-2 py-1.5 rounded text-[11px] font-mono text-left truncate border transition-colors ${
+              className={`px-2 py-1.5 rounded text-[10px] font-mono text-left truncate border transition-colors ${
                 idx === stepIndex
-                  ? 'border-cyan-500 bg-cyan-500/15 text-cyan-200 font-semibold'
+                  ? 'border-violet-500 bg-violet-500/15 text-violet-200 font-semibold'
                   : idx < stepIndex
                     ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                     : 'border-slate-800 bg-[#070B14] text-slate-500'
@@ -251,26 +372,28 @@ export function MissionModeView({
           <div className="rounded-xl border border-amber-500/40 bg-[#0B1220] p-10 text-center space-y-3">
             <Pause className="w-8 h-8 text-amber-400 mx-auto" />
             <h2 className="text-lg font-semibold text-white">Presentation Paused</h2>
-            <p className="text-xs text-slate-400">Click Resume to continue the guided NEXUS MART walkthrough.</p>
+            <p className="text-xs text-slate-400">Click Resume to continue the guided QBite walkthrough.</p>
           </div>
         ) : (
           <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-6 space-y-5">
             {stepIndex === 0 && (
               <>
-                <div className="text-xs font-mono text-cyan-400">SCREEN 1 · SIMULATED ENTERPRISE CONTEXT</div>
-                <h2 className="text-xl font-bold text-white">NEXUS MART E-Commerce Simulation</h2>
+                <div className="text-xs font-mono text-cyan-400">STAGE 1 · QBITE ENTERPRISE CONTEXT</div>
+                <h2 className="text-xl font-bold text-white">QBite – SVCE Smart Cafe</h2>
                 <p className="text-sm text-slate-300">
-                  NEXUS MART is a fictional online retailer operating 6 simulated virtual services. All metrics, logs,
-                  and remediation steps in this presentation are synthetic demo artifacts.
+                  {enterprise?.businessDescription ||
+                    'QBite is a smart campus cafeteria platform connecting Students, Kitchen Staff, and Administrators across 6 virtual services.'}
                 </p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {(enterprise?.services || []).map((svc) => (
-                    <div key={svc.id} className={`rounded-lg border p-3.5 text-xs ${serviceHealthBorderClass(svc.healthStatus)}`}>
-                      <div className="flex justify-between font-mono">
-                        <span className="text-white">{svc.name}</span>
-                        <span className={serviceHealthTextClass(svc.healthStatus)}>{svc.healthStatus}</span>
-                      </div>
-                      <p className="text-slate-400 mt-1">{svc.role}</p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  {(enterprise?.businessPersonas || []).map((p) => (
+                    <div key={p.persona} className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-2">
+                      <span className="font-mono text-cyan-400 font-semibold">{p.persona}</span>
+                      <p className="text-slate-300">{p.summary}</p>
+                      <ul className="text-[11px] text-slate-400 list-disc pl-4 space-y-0.5">
+                        {p.workflows.slice(0, 4).map((w) => (
+                          <li key={w}>{w}</li>
+                        ))}
+                      </ul>
                     </div>
                   ))}
                 </div>
@@ -279,7 +402,68 @@ export function MissionModeView({
 
             {stepIndex === 1 && (
               <>
-                <div className="text-xs font-mono text-rose-400">SCREEN 2 · SELECTED INCIDENT</div>
+                <div className="text-xs font-mono text-cyan-400">STAGE 2 · QBITE VIRTUAL INFRASTRUCTURE (6 SERVICES)</div>
+                <h2 className="text-xl font-bold text-white">Live Synthetic Telemetry &amp; Workflows</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {(enterprise?.services || []).map((svc) => (
+                    <div key={svc.id} className={`rounded-lg border p-3.5 text-xs ${serviceHealthBorderClass(svc.healthStatus)}`}>
+                      <div className="flex justify-between font-mono">
+                        <span className="text-white">{svc.name}</span>
+                        <span className={serviceHealthTextClass(svc.healthStatus)}>{svc.healthStatus}</span>
+                      </div>
+                      <p className="text-slate-400 mt-1">{svc.role}</p>
+                      <div className="mt-2 pt-2 border-t border-slate-800/80 flex justify-between font-mono tabular-nums text-[11px] text-slate-300">
+                        <span>{svc.responseTimeMs}ms</span>
+                        <span>Err {svc.errorRatePercent}%</span>
+                        <span>{svc.requestCount} reqs</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                  {(enterprise?.workflows || []).map((wf) => (
+                    <div key={wf.id} className="rounded-lg border border-slate-800 bg-[#070B14] p-3 flex items-center justify-between">
+                      <div>
+                        <span className="font-semibold text-white">{wf.name}</span>
+                        <span className="block text-[11px] text-slate-400">{wf.persona} · {wf.dependentServices.join(' → ')}</span>
+                      </div>
+                      <span className={`font-mono text-[11px] font-semibold ${workflowStatusTextClass(wf.status)}`}>
+                        {wf.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+
+            {stepIndex === 2 && (
+              <>
+                <div className="text-xs font-mono text-rose-400">STAGE 3 · INCIDENT INJECTION LAB TRIGGER</div>
+                <h2 className="text-xl font-bold text-white">Inject {scenarioId} into Virtual Infrastructure</h2>
+                <p className="text-sm text-slate-300">
+                  Trigger <span className="font-mono text-cyan-300">{scenarioId}</span> to simulate service failure,
+                  update synthetic latency/error telemetry, disrupt affected QBite workflows, and generate diagnostic logs.
+                </p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleInjectScenario()}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-medium text-white disabled:opacity-50"
+                  >
+                    <FlaskConical className="w-4 h-4" />
+                    <span>{busy ? 'Injecting...' : `Inject ${scenarioId} Fault`}</span>
+                  </button>
+                  <span className="text-xs font-mono text-slate-400">
+                    Current Incident Status: <span className="text-cyan-300">{statusLabel(bundle.incident.status)}</span>
+                  </span>
+                </div>
+              </>
+            )}
+
+            {stepIndex === 3 && (
+              <>
+                <div className="text-xs font-mono text-rose-400">STAGE 4 · SELECTED INCIDENT &amp; DEGRADED TELEMETRY</div>
                 <h2 className="text-xl font-bold text-white">
                   {bundle.incident.id}: {bundle.incident.title}
                 </h2>
@@ -300,16 +484,19 @@ export function MissionModeView({
                     <span className="text-cyan-300">{statusLabel(bundle.incident.status)}</span>
                   </div>
                   <div>
-                    <span className="text-slate-500 block">Environment</span>
-                    <span className="font-mono text-slate-200">{bundle.incident.environment}</span>
+                    <span className="text-slate-500 block">HTTP / Latency</span>
+                    <span className="font-mono tabular-nums text-rose-300">
+                      HTTP {bundle.incident.syntheticTelemetry?.httpCode ?? '—'} ·{' '}
+                      {bundle.incident.syntheticTelemetry?.responseTimeMs ?? '—'}ms
+                    </span>
                   </div>
                 </div>
               </>
             )}
 
-            {stepIndex === 2 && (
+            {stepIndex === 4 && (
               <>
-                <div className="text-xs font-mono text-cyan-400">SCREEN 3 · DIAGNOSTIC EVIDENCE</div>
+                <div className="text-xs font-mono text-cyan-400">STAGE 5 · DIAGNOSTIC EVIDENCE &amp; LOGS</div>
                 <h2 className="text-xl font-bold text-white">Attached Synthetic Diagnostic Logs ({bundle.logs.length})</h2>
                 {bundle.logs.map((log) => (
                   <div key={log.id} className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-2 text-xs">
@@ -323,20 +510,20 @@ export function MissionModeView({
               </>
             )}
 
-            {stepIndex === 3 && (
+            {stepIndex === 5 && (
               <>
-                <div className="text-xs font-mono text-cyan-400">SCREEN 4 · NEXUS INTELLIGENCE ENGINE</div>
+                <div className="text-xs font-mono text-violet-400">STAGE 6 · NEXUS INTELLIGENCE ENGINE</div>
                 <h2 className="text-xl font-bold text-white">Run 9-Stage Evidence-Grounded Investigation</h2>
                 <p className="text-sm text-slate-300">
-                  Run Gemini AI (or the separate Deterministic Demo Analyzer) to generate structured facts, missing
-                  evidence flags, and ranked hypotheses.
+                  Run Gemini AI (or the separate Deterministic Demo Analyzer) to produce structured facts, missing
+                  evidence flags, business impact, and ranked root-cause hypotheses.
                 </p>
                 <div className="flex flex-wrap gap-3">
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() => void handleRunInvestigation(false)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white disabled:opacity-50"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-medium text-white disabled:opacity-50"
                   >
                     <Play className="w-3.5 h-3.5" />
                     <span>{busy ? 'Running...' : 'Run Gemini Investigation'}</span>
@@ -356,60 +543,9 @@ export function MissionModeView({
                     <p className="font-mono text-emerald-400">
                       Investigation Complete · {latestInv.id} ({latestInv.engineName})
                     </p>
-                    <p className="text-slate-200 font-semibold">{latestInv.report.primaryRootCause}</p>
-                  </div>
-                )}
-              </>
-            )}
-
-            {stepIndex === 4 && (
-              <>
-                <div className="text-xs font-mono text-cyan-400">SCREEN 5 · ROOT-CAUSE INTELLIGENCE</div>
-                <h2 className="text-xl font-bold text-white">Observed Facts vs Hypotheses vs Missing Evidence</h2>
-                {!latestInv ? (
-                  <p className="text-sm text-amber-300">Return to Step 4 and run an investigation first.</p>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                    <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-2">
-                      <p className="font-semibold text-emerald-400">Observed Facts</p>
-                      <ul className="list-disc pl-4 space-y-1 text-slate-300">
-                        {latestInv.report.observedEvidence.map((e, i) => (
-                          <li key={i}>{e}</li>
-                        ))}
-                      </ul>
-                    </div>
-                    <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-2">
-                      <p className="font-semibold text-amber-400">Missing Evidence</p>
-                      <ul className="list-disc pl-4 space-y-1 text-slate-300">
-                        {latestInv.report.missingInformation.map((m, i) => (
-                          <li key={i}>{m}</li>
-                        ))}
-                        {latestInv.report.missingInformation.length === 0 && <li>None flagged</li>}
-                      </ul>
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-
-            {stepIndex === 5 && (
-              <>
-                <div className="text-xs font-mono text-cyan-400">SCREEN 6 · RECOVERY ORCHESTRATOR</div>
-                <h2 className="text-xl font-bold text-white">Generate Safe Simulated Recovery Plan</h2>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleCreatePlan()}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white disabled:opacity-50"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>{busy ? 'Generating...' : 'Generate Top-Ranked Recovery Plan'}</span>
-                </button>
-                {latestPlan && (
-                  <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 text-xs space-y-2">
-                    <p className="font-mono text-cyan-400">{latestPlan.id} · Risk: {latestPlan.riskLevel}</p>
-                    <p className="text-sm font-semibold text-white">{latestPlan.actionName}</p>
-                    <p className="text-slate-300">{latestPlan.actionDescription}</p>
+                    <p className="text-slate-200 font-semibold">
+                      {latestInv.report?.primaryRootCause || 'Investigation completed'}
+                    </p>
                   </div>
                 )}
               </>
@@ -417,10 +553,133 @@ export function MissionModeView({
 
             {stepIndex === 6 && (
               <>
-                <div className="text-xs font-mono text-amber-400">SCREEN 7 · HUMAN APPROVAL GATE</div>
+                <div className="text-xs font-mono text-violet-400">STAGE 7 · ROOT-CAUSE HYPOTHESES &amp; EVIDENCE GAPS</div>
+                <h2 className="text-xl font-bold text-white">Observed Facts vs Hypotheses vs Missing Evidence</h2>
+                {!latestInv ? (
+                  <p className="text-sm text-amber-300">Return to Stage 6 and run an investigation first.</p>
+                ) : (
+                  <div className="space-y-4 text-xs">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-2">
+                        <p className="font-semibold text-emerald-400">Observed Facts ({observedEvidence.length})</p>
+                        <ul className="list-disc pl-4 space-y-1 text-slate-300">
+                          {observedEvidence.map((e, i) => (
+                            <li key={i}>{e}</li>
+                          ))}
+                        </ul>
+                      </div>
+                      <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-2">
+                        <p className="font-semibold text-amber-400">Missing Evidence ({missingInformation.length})</p>
+                        <ul className="list-disc pl-4 space-y-1 text-slate-300">
+                          {missingInformation.map((m, i) => (
+                            <li key={i}>{m}</li>
+                          ))}
+                          {missingInformation.length === 0 && <li>None flagged</li>}
+                        </ul>
+                      </div>
+                    </div>
+                    {hypotheses.length > 0 && (
+                      <div className="rounded-lg border border-violet-500/30 bg-[#070B14] p-4 space-y-1.5">
+                        <span className="font-mono text-violet-300">RANK #1 HYPOTHESIS</span>
+                        <p className="text-sm font-semibold text-white">{hypotheses[0].title}</p>
+                        <p className="text-slate-300">{hypotheses[0].explanation}</p>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+
+            {stepIndex === 7 && (
+              <>
+                <div className="text-xs font-mono text-cyan-400">STAGE 8 · RELATED INCIDENTS &amp; CASCADING RISKS</div>
+                <h2 className="text-xl font-bold text-white">Dependency Blast Radius &amp; Correlation</h2>
+                {analysisData?.correlation ? (
+                  <div className="space-y-3 text-xs">
+                    <p className="text-amber-300/90">{analysisData.correlation.cautionNote}</p>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-2">
+                        <p className="font-semibold text-white flex items-center gap-1.5">
+                          <GitBranch className="w-3.5 h-3.5 text-cyan-400" />
+                          <span>Potential Cascading Risks ({analysisData.correlation.cascadingRisks.length})</span>
+                        </p>
+                        {analysisData.correlation.cascadingRisks.map((c, idx) => (
+                          <div key={idx} className="border-t border-slate-800 pt-2">
+                            <span className="font-mono text-cyan-300">
+                              {c.fromService} → {c.toService}
+                            </span>
+                            <p className="text-slate-400 mt-0.5">{c.detail}</p>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-2">
+                        <p className="font-semibold text-white">Related Historical Incidents ({analysisData.correlation.relatedIncidents.length})</p>
+                        {analysisData.correlation.relatedIncidents.length === 0 ? (
+                          <p className="text-slate-400">No overlapping historical incidents matched.</p>
+                        ) : (
+                          analysisData.correlation.relatedIncidents.map((r) => (
+                            <div key={r.incidentId} className="border-t border-slate-800 pt-2">
+                              <span className="font-mono text-cyan-300">{r.incidentId}</span> · {r.affectedService}
+                              <p className="text-slate-400 mt-0.5">{r.correlationNote}</p>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-400">Correlation telemetry loaded on investigation completion.</p>
+                )}
+              </>
+            )}
+
+            {stepIndex === 8 && (
+              <>
+                <div className="text-xs font-mono text-cyan-400">STAGE 9 · RUNBOOK MATCH &amp; RECOVERY ORCHESTRATOR</div>
+                <h2 className="text-xl font-bold text-white">Select Library Runbook &amp; Queue Recovery Plan</h2>
+                {recommendation?.selectedRunbook && (
+                  <div className="rounded-lg border border-violet-500/30 bg-[#070B14] p-4 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between font-mono text-[11px]">
+                      <span className="text-violet-300 font-semibold">
+                        Matched Runbook: {recommendation.selectedRunbook.id} — {recommendation.selectedRunbook.name}
+                      </span>
+                      <span className="text-emerald-400">{recommendation.confidenceScore}% match</span>
+                    </div>
+                    <p className="text-slate-300">{recommendation.explanation}</p>
+                    {!recommendation.preconditionsSatisfied && recommendation.blockedReason && (
+                      <p className="text-rose-300 font-medium">{recommendation.blockedReason}</p>
+                    )}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleCreatePlan()}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white disabled:opacity-50"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>{busy ? 'Generating...' : 'Generate Matched Runbook Plan'}</span>
+                </button>
+                {latestPlan && (
+                  <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 text-xs space-y-2">
+                    <p className="font-mono text-cyan-400">
+                      {latestPlan.id} {latestPlan.runbookId ? `· ${latestPlan.runbookId}` : ''} · Risk: {latestPlan.riskLevel}
+                    </p>
+                    <p className="text-sm font-semibold text-white">{latestPlan.actionName}</p>
+                    <p className="text-slate-300">{latestPlan.actionDescription}</p>
+                    <p className="text-emerald-300">Expected: {latestPlan.expectedResult}</p>
+                    <p className="text-slate-400">Rollback: {latestPlan.rollbackRecommendation}</p>
+                  </div>
+                )}
+              </>
+            )}
+
+            {stepIndex === 9 && (
+              <>
+                <div className="text-xs font-mono text-amber-400">STAGE 10 · HUMAN APPROVAL GATE</div>
                 <h2 className="text-xl font-bold text-white">Mandatory Human Sign-Off</h2>
                 {!latestApproval ? (
-                  <p className="text-sm text-amber-300">Generate a recovery plan in Step 6 first.</p>
+                  <p className="text-sm text-amber-300">Generate a recovery plan in Stage 9 first.</p>
                 ) : (
                   <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-3 text-xs">
                     <div className="flex justify-between">
@@ -428,6 +687,9 @@ export function MissionModeView({
                       <span className="font-mono text-amber-300">{approvalStatusLabel(latestApproval.status)}</span>
                     </div>
                     <p className="text-sm font-semibold text-white">{latestApproval.requestedAction}</p>
+                    <p className="font-mono text-[11px] text-slate-400">
+                      Plan Hash: {latestApproval.planHashAtRequest.slice(0, 24)}…
+                    </p>
                     {latestApproval.status === 'PENDING' && (
                       <button
                         type="button"
@@ -444,12 +706,12 @@ export function MissionModeView({
               </>
             )}
 
-            {stepIndex === 7 && (
+            {stepIndex === 10 && (
               <>
-                <div className="text-xs font-mono text-cyan-400">SCREEN 8 · SIMULATED EXECUTION ENGINE</div>
+                <div className="text-xs font-mono text-cyan-400">STAGE 11 · SIMULATED EXECUTION ENGINE</div>
                 <h2 className="text-xl font-bold text-white">Execute Approved Simulated Action</h2>
                 {!latestPlan || !latestApproval ? (
-                  <p className="text-sm text-amber-300">Complete Steps 6 and 7 first.</p>
+                  <p className="text-sm text-amber-300">Complete Stages 9 and 10 first.</p>
                 ) : (
                   <div className="space-y-3">
                     {!latestExecution && (
@@ -477,36 +739,58 @@ export function MissionModeView({
               </>
             )}
 
-            {stepIndex === 8 && (
+            {stepIndex === 11 && (
               <>
-                <div className="text-xs font-mono text-emerald-400">SCREEN 9 · INDEPENDENT VERIFICATION ENGINE</div>
+                <div className="text-xs font-mono text-emerald-400">STAGE 12 · INDEPENDENT VERIFICATION &amp; BEFORE/AFTER METRICS</div>
                 <h2 className="text-xl font-bold text-white">Before vs After State Verification</h2>
                 {!latestExecution ? (
-                  <p className="text-sm text-amber-300">Execute the recovery plan in Step 8 first.</p>
+                  <p className="text-sm text-amber-300">Execute the recovery plan in Stage 11 first.</p>
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-                    <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4">
-                      <span className="text-slate-400 block mb-1">Before State</span>
-                      <p className="text-rose-300">{latestExecution.verification.beforeState}</p>
+                  <div className="space-y-4 text-xs">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4">
+                        <span className="text-slate-400 block mb-1">Before State</span>
+                        <p className="text-rose-300">{latestExecution.verification.beforeState}</p>
+                      </div>
+                      <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4">
+                        <span className="text-slate-400 block mb-1">Action</span>
+                        <p className="text-cyan-300">{latestExecution.verification.recoveryAction}</p>
+                      </div>
+                      <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4">
+                        <span className="text-slate-400 block mb-1">After State</span>
+                        <p className={verificationOutcomeTextClass(latestExecution.verification.outcome, latestExecution.verification.passed)}>
+                          {latestExecution.verification.afterState}
+                        </p>
+                      </div>
                     </div>
-                    <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4">
-                      <span className="text-slate-400 block mb-1">Action</span>
-                      <p className="text-cyan-300">{latestExecution.verification.recoveryAction}</p>
-                    </div>
-                    <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4">
-                      <span className="text-slate-400 block mb-1">After State</span>
-                      <p className={verificationOutcomeTextClass(latestExecution.verification.outcome, latestExecution.verification.passed)}>
-                        {latestExecution.verification.afterState}
-                      </p>
+                    <div className="grid grid-cols-3 gap-3 rounded-lg border border-slate-800 bg-[#070B14] p-4 font-mono tabular-nums">
+                      <div>
+                        <span className="text-slate-500 block font-sans">HTTP Code</span>
+                        <span>{latestExecution.verification.beforeHttpCode ?? '—'} → {latestExecution.verification.afterHttpCode ?? '—'}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block font-sans">Response Time</span>
+                        <span>
+                          {latestExecution.verification.beforeResponseTimeMs ?? '—'}ms →{' '}
+                          <span className="text-emerald-400">{latestExecution.verification.afterResponseTimeMs ?? '—'}ms</span>
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block font-sans">Error Rate</span>
+                        <span>
+                          {latestExecution.verification.beforeErrorRate ?? '—'}% →{' '}
+                          <span className="text-emerald-400">{latestExecution.verification.afterErrorRate ?? '—'}%</span>
+                        </span>
+                      </div>
                     </div>
                   </div>
                 )}
               </>
             )}
 
-            {stepIndex === 9 && (
+            {stepIndex === 12 && (
               <>
-                <div className="text-xs font-mono text-cyan-400">SCREEN 10 · APPEND-ONLY AUDIT TIMELINE</div>
+                <div className="text-xs font-mono text-cyan-400">STAGE 13 · APPEND-ONLY AUDIT TIMELINE</div>
                 <h2 className="text-xl font-bold text-white">Complete Incident Lifecycle Audit Trail ({bundle.auditLogs.length})</h2>
                 <div className="rounded-lg border border-slate-800 bg-[#070B14] divide-y divide-slate-800 max-h-72 overflow-y-auto text-xs">
                   {bundle.auditLogs.map((aud) => (
@@ -518,6 +802,36 @@ export function MissionModeView({
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                     </div>
                   ))}
+                </div>
+              </>
+            )}
+
+            {stepIndex === 13 && (
+              <>
+                <div className="text-xs font-mono text-emerald-400">STAGE 14 · FUTURE LIVE QBITE INTEGRATION READINESS</div>
+                <h2 className="text-xl font-bold text-white">Prepared Adapter Architecture (Live Disconnected)</h2>
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200 flex items-start gap-2.5">
+                  <PlugZap className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    QBite live integration is prepared but not connected. The current environment is using synthetic
+                    demonstration data.
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-1">
+                    <span className="font-mono text-cyan-400 flex items-center gap-1.5">
+                      <Activity className="w-3.5 h-3.5" /> Simulation Adapter (Active)
+                    </span>
+                    <p className="text-slate-300">
+                      Serves the 6 virtual QBite services, Incident Injection Lab, and safe simulated execution state.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-1">
+                    <span className="font-mono text-slate-400">Live QBite + Firebase Adapter (Prepared)</span>
+                    <p className="text-slate-400">
+                      Typed domain contracts, read-only probes, and approval-gated action registry ready for final wiring.
+                    </p>
+                  </div>
                 </div>
               </>
             )}

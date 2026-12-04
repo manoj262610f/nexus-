@@ -2,17 +2,24 @@ import {
   Activity,
   AlertOctagon,
   ArrowRight,
+  Award,
   Brain,
+  CheckCircle2,
   Clock,
   FlaskConical,
   History,
+  Network,
   Play,
-  ShieldAlert,
+  PlugZap,
+  Server,
+  Ticket as TicketIcon,
   Wrench,
 } from 'lucide-react';
 import {
   Area,
   AreaChart,
+  Bar,
+  BarChart,
   CartesianGrid,
   Cell,
   Pie,
@@ -22,16 +29,26 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { AuditLogRecord, DashboardSummary, HealthCheckReport, Incident } from '../types/nexus';
-import type { NavTab } from '../types/nav';
+import type { NavNavigateOptions, NavTab } from '../types/nav';
+import type {
+  AuditLogRecord,
+  DashboardSummary,
+  HealthCheckReport,
+  ITTicket,
+  Incident,
+} from '../types/nexus';
 import {
   environmentModeLabel,
   formatRelativeTime,
+  priorityTextClass,
   serviceHealthBorderClass,
   serviceHealthTextClass,
   severityTextClass,
   statusLabel,
   statusTextClass,
+  ticketStatusLabel,
+  ticketStatusTextClass,
+  workflowStatusTextClass,
 } from '../utils/format';
 
 export type { NavTab };
@@ -41,8 +58,9 @@ interface OverviewPageProps {
   health: HealthCheckReport | null;
   auditLogs: AuditLogRecord[];
   incidents: Incident[];
+  tickets: ITTicket[];
   loading: boolean;
-  onNavigate: (tab: NavTab, incidentId?: string) => void;
+  onNavigate: (tab: NavTab, incidentId?: string, options?: NavNavigateOptions) => void;
   onLaunchMissionMode: (incidentId: string) => void;
 }
 
@@ -58,6 +76,7 @@ export function OverviewPage({
   health,
   auditLogs,
   incidents,
+  tickets,
   loading,
   onNavigate,
   onLaunchMissionMode,
@@ -80,21 +99,91 @@ export function OverviewPage({
 
   const { metrics, charts, enterprise } = summary;
   const services = enterprise?.services || [];
-  const walkthroughTarget =
-    incidents.find((i) => i.id === 'INC-1001') || summary.recentIncidents[0] || null;
+  const workflows = enterprise?.workflows || [];
+  const healthyServicesCount = services.filter((s) => s.healthStatus === 'HEALTHY').length;
+  const degradedServicesCount = services.length - healthyServicesCount;
+  const openTicketsCount = tickets.filter((t) => t.status !== 'RESOLVED' && t.status !== 'REJECTED').length;
 
-  const kpiCards = [
-    { label: 'Total Incidents', value: metrics.totalIncidents, sub: 'Seeded & custom records', accent: 'text-white' },
-    { label: 'Open Incidents', value: metrics.openIncidents, sub: 'Awaiting triage', accent: 'text-rose-400' },
-    { label: 'Critical Active', value: metrics.criticalIncidents, sub: 'Immediate attention', accent: 'text-rose-400' },
-    { label: 'Investigating', value: metrics.investigatingIncidents, sub: 'Active diagnostics', accent: 'text-cyan-400' },
-    { label: 'Awaiting Approval', value: metrics.awaitingApprovalIncidents, sub: 'Human sign-off required', accent: 'text-amber-400' },
-    { label: 'Resolved', value: metrics.resolvedIncidents, sub: 'Verified outcomes', accent: 'text-emerald-400' },
-    { label: 'Avg Resolution Time', value: `${metrics.avgResolutionMinutes}m`, sub: 'From stored records', accent: 'text-slate-100' },
-    { label: 'AI Investigation Rate', value: `${metrics.aiInvestigationSuccessRate}%`, sub: 'Completed reports', accent: 'text-cyan-400' },
+  const walkthroughTarget =
+    incidents.find((i) => i.id === 'INC-QB001') ||
+    incidents.find((i) => i.id === 'INC-1001') ||
+    summary.recentIncidents[0] ||
+    null;
+
+  const kpiCards: {
+    label: string;
+    value: string | number;
+    sub: string;
+    accent: string;
+    targetLabel: string;
+    onClick: () => void;
+  }[] = [
+    {
+      label: 'Total Incidents',
+      value: metrics.totalIncidents,
+      sub: 'QBite & benchmark records',
+      accent: 'text-white',
+      targetLabel: 'Incident Explorer →',
+      onClick: () => onNavigate('incidents', undefined, { severityFilter: 'ALL' }),
+    },
+    {
+      label: 'Open Incidents',
+      value: metrics.openIncidents,
+      sub: 'Awaiting triage & intake',
+      accent: 'text-rose-400',
+      targetLabel: 'Incident Inbox →',
+      onClick: () => onNavigate('inbox'),
+    },
+    {
+      label: 'Critical Active',
+      value: metrics.criticalIncidents,
+      sub: 'Immediate P1 attention',
+      accent: 'text-rose-400',
+      targetLabel: 'Critical Queue →',
+      onClick: () => onNavigate('incidents', undefined, { severityFilter: 'CRITICAL' }),
+    },
+    {
+      label: 'Investigating',
+      value: metrics.investigatingIncidents,
+      sub: 'Active 9-stage diagnostics',
+      accent: 'text-cyan-400',
+      targetLabel: 'AI Investigation →',
+      onClick: () => onNavigate('investigation'),
+    },
+    {
+      label: 'Pending Approvals',
+      value: metrics.awaitingApprovalIncidents,
+      sub: 'Human sign-off required',
+      accent: 'text-amber-400',
+      targetLabel: 'Approval Center →',
+      onClick: () => onNavigate('approvals'),
+    },
+    {
+      label: 'Resolved Outcomes',
+      value: metrics.resolvedIncidents,
+      sub: 'Verified recovery archive',
+      accent: 'text-emerald-400',
+      targetLabel: 'Incident History →',
+      onClick: () => onNavigate('history'),
+    },
+    {
+      label: 'Avg Resolution Time',
+      value: `${metrics.avgResolutionMinutes}m`,
+      sub: 'MTTR from stored records',
+      accent: 'text-slate-100',
+      targetLabel: 'Intelligence Analytics →',
+      onClick: () => onNavigate('analytics'),
+    },
+    {
+      label: 'AI Investigation Rate',
+      value: `${metrics.aiInvestigationSuccessRate}%`,
+      sub: 'Completed structured reports',
+      accent: 'text-violet-400',
+      targetLabel: 'Demo Scorecard →',
+      onClick: () => onNavigate('scorecard'),
+    },
   ];
 
-  // Priority Actions Queue (actionable items only)
   const priorityQueue: {
     id: string;
     label: string;
@@ -130,9 +219,9 @@ export function OverviewPage({
   if (priorityQueue.length === 0 && walkthroughTarget) {
     priorityQueue.push({
       id: 'lab-demo',
-      label: `Run Guided Scenario · ${walkthroughTarget.id}`,
-      detail: 'Launch Scenario Lab or Mission Mode to walk through the full recovery cycle.',
-      actionLabel: 'Open Scenario Lab',
+      label: `Inject QBite Scenario · ${walkthroughTarget.id}`,
+      detail: 'Open Incident Injection Lab to inject a QBite outage or launch guided Mission Mode.',
+      actionLabel: 'Open Injection Lab',
       tab: 'scenarios',
       tone: 'info',
     });
@@ -144,20 +233,20 @@ export function OverviewPage({
       <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-cyan-400">
-            <span>NEXUS MART COMMAND CENTER</span>
+            <span>{enterprise?.companyName || 'QBite – SVCE Smart Cafe'} COMMAND CENTER</span>
             <span aria-hidden="true">·</span>
-            <span>SYNTHETIC DEMO SIMULATION</span>
+            <span className="text-amber-300">SIMULATION MODE (REAL QBITE NOT CONNECTED)</span>
             <span aria-hidden="true">·</span>
             <span className="text-slate-300">
-              MODE: {enterprise ? environmentModeLabel(enterprise.environmentMode) : 'INCIDENT ACTIVE'}
+              STATE: {enterprise ? environmentModeLabel(enterprise.environmentMode) : 'INCIDENT ACTIVE'}
             </span>
           </div>
           <h2 className="text-base sm:text-lg font-semibold text-white">
             Detect. Understand. Decide. Recover. Verify.
           </h2>
           <p className="text-xs text-slate-400 max-w-3xl">
-            Real-time operational overview across NEXUS MART&apos;s 6 simulated e-commerce services. Every insight,
-            investigation stage, approval gate, and recovery verification is computed from shared application state.
+            Autonomous incident intelligence for QBite – SVCE Smart Cafe across Student, Kitchen Staff, and Admin
+            workflows. All telemetry, diagnostic logs, and recovery executions operate strictly on synthetic simulation state.
           </p>
         </div>
 
@@ -166,10 +255,10 @@ export function OverviewPage({
             <button
               type="button"
               onClick={() => onLaunchMissionMode(walkthroughTarget.id)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-medium text-white transition-colors whitespace-nowrap"
             >
               <Play className="w-3.5 h-3.5" />
-              <span>Launch Mission Mode ({walkthroughTarget.id})</span>
+              <span>Mission Mode ({walkthroughTarget.id})</span>
             </button>
           )}
           <button
@@ -178,28 +267,63 @@ export function OverviewPage({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-xs text-slate-200 transition-colors whitespace-nowrap"
           >
             <FlaskConical className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Scenario Lab</span>
+            <span>Incident Injection Lab</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('integration')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-xs text-amber-200 transition-colors whitespace-nowrap"
+          >
+            <PlugZap className="w-3.5 h-3.5 text-amber-400" />
+            <span>QBite Integration</span>
           </button>
         </div>
       </div>
 
-      {/* E. Infrastructure Status Strip (6 Virtual Services) */}
+      {/* B. Infrastructure Status Strip (6 QBite Virtual Services) */}
       {services.length > 0 && (
         <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-4 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-white">
               <Activity className="w-4 h-4 text-cyan-400" />
-              <span>NEXUS MART Infrastructure Status (Simulated)</span>
+              <span>QBite Virtual Infrastructure (6 Services · Synthetic Telemetry)</span>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('topology')}
-              className="text-xs text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1"
-            >
-              <span>Infrastructure Map</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex flex-wrap items-center gap-4 text-xs">
+              <button
+                type="button"
+                onClick={() => onNavigate('qbite-infra')}
+                className="text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1 font-mono tabular-nums"
+              >
+                <Server className="w-3.5 h-3.5" />
+                <span>Healthy: {healthyServicesCount}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('topology')}
+                className="text-amber-300 hover:text-amber-200 inline-flex items-center gap-1 font-mono tabular-nums"
+              >
+                <Network className="w-3.5 h-3.5" />
+                <span>Degraded: {degradedServicesCount}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('qbite-infra')}
+                className="text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1"
+              >
+                <span>QBite Infrastructure</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('topology')}
+                className="text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1"
+              >
+                <span>Dependency Map</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
+
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2.5">
             {services.map((svc) => (
               <button
@@ -208,7 +332,7 @@ export function OverviewPage({
                 onClick={() =>
                   svc.activeIncidentIds[0]
                     ? onNavigate('investigation', svc.activeIncidentIds[0])
-                    : onNavigate('topology')
+                    : onNavigate('qbite-infra')
                 }
                 className={`text-left rounded-lg border p-3 transition-colors hover:border-cyan-500/40 ${serviceHealthBorderClass(
                   svc.healthStatus
@@ -219,33 +343,131 @@ export function OverviewPage({
                   <span className={serviceHealthTextClass(svc.healthStatus)}>{svc.healthStatus}</span>
                 </div>
                 <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-400 mt-2">
-                  <span>HTTP {svc.metrics.httpCode}</span>
-                  <span>CPU {svc.metrics.cpuPercent}%</span>
+                  <span>{svc.responseTimeMs}ms</span>
+                  <span>Err {svc.errorRatePercent}%</span>
                 </div>
               </button>
             ))}
           </div>
+
+          {workflows.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-2 border-t border-slate-800/80 text-[11px]">
+              {workflows.map((wf) => (
+                <button
+                  key={wf.id}
+                  type="button"
+                  onClick={() => onNavigate('qbite-infra')}
+                  className="text-left rounded-lg border border-slate-800 bg-[#070B14] hover:border-cyan-500/40 px-3 py-2 flex items-center justify-between gap-2 transition-colors"
+                >
+                  <div className="min-w-0">
+                    <span className="text-slate-400 block truncate">{wf.persona}</span>
+                    <span className="text-slate-200 font-medium truncate block">{wf.name}</span>
+                  </div>
+                  <span className={`font-mono font-semibold shrink-0 ${workflowStatusTextClass(wf.status)}`}>
+                    {wf.status}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
-      {/* 8 KPI Metrics */}
+      {/* 8 Interactive KPI Metrics */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         {kpiCards.map((kpi) => (
-          <div key={kpi.label} className="rounded-xl border border-slate-800 bg-[#0B1220] p-4">
-            <p className="text-xs text-slate-400">{kpi.label}</p>
+          <button
+            key={kpi.label}
+            type="button"
+            onClick={kpi.onClick}
+            className="text-left rounded-xl border border-slate-800 bg-[#0B1220] hover:border-cyan-500/50 hover:bg-[#0D1628] p-4 transition-colors group"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs text-slate-400 group-hover:text-slate-200 transition-colors">{kpi.label}</p>
+              <span className="text-[10px] font-mono text-cyan-400/80 group-hover:text-cyan-300">
+                {kpi.targetLabel}
+              </span>
+            </div>
             <p className={`text-2xl font-semibold font-mono tabular-nums mt-1.5 ${kpi.accent}`}>{kpi.value}</p>
             <p className="text-[11px] text-slate-500 mt-1">{kpi.sub}</p>
-          </div>
+          </button>
         ))}
       </div>
 
-      {/* C. Active Incident Radar + F. Priority Actions */}
+      {/* Quick Navigation Strip: Healthy/Degraded Services, IT Tickets, Incident History, Demo Scorecard */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 text-xs">
+        <button
+          type="button"
+          onClick={() => onNavigate('qbite-infra')}
+          className="text-left rounded-xl border border-slate-800 bg-[#0B1220] hover:border-emerald-500/40 p-4 flex items-center justify-between gap-3 transition-colors"
+        >
+          <div>
+            <span className="text-slate-400 block">Healthy QBite Services</span>
+            <span className="font-mono text-lg font-semibold text-emerald-400 tabular-nums mt-0.5 block">
+              {healthyServicesCount} / {services.length || 6}
+            </span>
+            <span className="text-[11px] text-slate-500">Inspect QBite Infrastructure</span>
+          </div>
+          <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('topology')}
+          className="text-left rounded-xl border border-slate-800 bg-[#0B1220] hover:border-amber-500/40 p-4 flex items-center justify-between gap-3 transition-colors"
+        >
+          <div>
+            <span className="text-slate-400 block">Degraded / Impacted Services</span>
+            <span
+              className={`font-mono text-lg font-semibold tabular-nums mt-0.5 block ${
+                degradedServicesCount > 0 ? 'text-amber-400' : 'text-slate-300'
+              }`}
+            >
+              {degradedServicesCount}
+            </span>
+            <span className="text-[11px] text-slate-500">Open Service Dependency Map</span>
+          </div>
+          <Network className="w-5 h-5 text-amber-400 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('tickets')}
+          className="text-left rounded-xl border border-slate-800 bg-[#0B1220] hover:border-cyan-500/40 p-4 flex items-center justify-between gap-3 transition-colors"
+        >
+          <div>
+            <span className="text-slate-400 block">Active IT Tickets</span>
+            <span className="font-mono text-lg font-semibold text-cyan-400 tabular-nums mt-0.5 block">
+              {openTicketsCount} / {tickets.length}
+            </span>
+            <span className="text-[11px] text-slate-500">Open IT Tickets Workspace</span>
+          </div>
+          <TicketIcon className="w-5 h-5 text-cyan-400 shrink-0" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('scorecard')}
+          className="text-left rounded-xl border border-slate-800 bg-[#0B1220] hover:border-violet-500/40 p-4 flex items-center justify-between gap-3 transition-colors"
+        >
+          <div>
+            <span className="text-slate-400 block">Demo Operations Scorecard</span>
+            <span className="font-mono text-lg font-semibold text-violet-300 tabular-nums mt-0.5 block">
+              {metrics.resolvedIncidents} Verified
+            </span>
+            <span className="text-[11px] text-slate-500">View Demo Scorecard &amp; Coverage</span>
+          </div>
+          <Award className="w-5 h-5 text-violet-400 shrink-0" />
+        </button>
+      </div>
+
+      {/* C. Active Incident Radar + Priority Actions */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-7 rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-4">
           <div className="flex items-center justify-between">
             <div>
               <h3 className="text-sm font-semibold text-white">Active Incident Radar</h3>
-              <p className="text-xs text-slate-400">Live simulated incidents sorted by operational priority</p>
+              <p className="text-xs text-slate-400">Active QBite &amp; benchmark incidents sorted by priority</p>
             </div>
             <button
               type="button"
@@ -260,7 +482,11 @@ export function OverviewPage({
           <div className="divide-y divide-slate-800/80">
             {summary.recentIncidents.map((inc) => (
               <div key={inc.id} className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
-                <div className="min-w-0">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('incidents', inc.id)}
+                  className="min-w-0 text-left hover:opacity-90"
+                >
                   <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
                     <span className="font-mono text-cyan-400">{inc.id}</span>
                     <span aria-hidden="true">·</span>
@@ -271,12 +497,12 @@ export function OverviewPage({
                     <span className={statusTextClass(inc.status)}>{statusLabel(inc.status)}</span>
                   </div>
                   <p className="text-sm font-medium text-slate-100 mt-0.5 truncate">{inc.title}</p>
-                </div>
+                </button>
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={() => onNavigate('investigation', inc.id)}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-[#070B14] hover:border-cyan-500/50 text-xs text-slate-200 whitespace-nowrap"
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-[#070B14] hover:border-violet-500/50 text-xs text-slate-200 whitespace-nowrap"
                   >
                     Investigate
                   </button>
@@ -286,7 +512,6 @@ export function OverviewPage({
           </div>
         </div>
 
-        {/* F. Priority Actions */}
         <div className="lg:col-span-5 rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -333,7 +558,13 @@ export function OverviewPage({
               <h3 className="text-sm font-semibold text-white">Simulated Incident Volume Over Time</h3>
               <p className="text-xs text-slate-400">Daily total, critical, and resolved counts from stored records</p>
             </div>
-            <span className="text-[11px] font-mono text-slate-500">DEMO TELEMETRY</span>
+            <button
+              type="button"
+              onClick={() => onNavigate('analytics')}
+              className="text-[11px] font-mono text-cyan-400 hover:text-cyan-300"
+            >
+              ANALYTICS →
+            </button>
           </div>
           <div className="h-56 w-full">
             <ResponsiveContainer width="100%" height="100%">
@@ -351,9 +582,18 @@ export function OverviewPage({
         </div>
 
         <div className="lg:col-span-5 rounded-xl border border-slate-800 bg-[#0B1220] p-5">
-          <div className="mb-4">
-            <h3 className="text-sm font-semibold text-white">Severity Distribution</h3>
-            <p className="text-xs text-slate-400">Stored incident severities across NEXUS MART</p>
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <h3 className="text-sm font-semibold text-white">Severity Distribution</h3>
+              <p className="text-xs text-slate-400">Stored incident severities across QBite &amp; benchmarks</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('history')}
+              className="text-[11px] font-mono text-cyan-400 hover:text-cyan-300"
+            >
+              HISTORY →
+            </button>
           </div>
           <div className="h-56 w-full flex items-center">
             <ResponsiveContainer width="100%" height="100%">
@@ -377,7 +617,12 @@ export function OverviewPage({
             </ResponsiveContainer>
             <div className="space-y-2 pr-2 shrink-0 text-xs">
               {charts.severityDistribution.map((item) => (
-                <div key={item.name} className="flex items-center justify-between gap-4">
+                <button
+                  key={item.name}
+                  type="button"
+                  onClick={() => onNavigate('incidents', undefined, { severityFilter: item.name })}
+                  className="w-full flex items-center justify-between gap-4 hover:text-cyan-300 transition-colors"
+                >
                   <span className="flex items-center gap-2 text-slate-300">
                     <span
                       className="w-2.5 h-2.5 rounded-sm inline-block"
@@ -386,48 +631,142 @@ export function OverviewPage({
                     {item.name}
                   </span>
                   <span className="font-mono tabular-nums text-slate-100">{item.value}</span>
-                </div>
+                </button>
               ))}
             </div>
           </div>
         </div>
       </div>
 
-      {/* B. Operational Activity Lifecycle Timeline + D. AI Summary + Latest Recoveries */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        {/* B. Operational Lifecycle Timeline */}
+      {/* Service Availability & Recovery Performance + Category Filter Breakdown */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-7 rounded-xl border border-slate-800 bg-[#0B1220] p-5">
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <h3 className="text-sm font-semibold text-white">Simulated Availability &amp; Error Rate Trend</h3>
+              <p className="text-xs text-slate-400">
+                Service availability % vs synthetic error rate across recent simulation windows
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('live')}
+              className="text-[11px] font-mono text-cyan-400 hover:text-cyan-300"
+            >
+              LIVE OPS →
+            </button>
+          </div>
+          <div className="h-52 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={charts.systemHealthTrends}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+                <XAxis dataKey="timestamp" stroke="#64748B" fontSize={11} />
+                <YAxis stroke="#64748B" fontSize={11} domain={[0, 100]} />
+                <Tooltip contentStyle={{ backgroundColor: '#070B14', borderColor: '#334155', fontSize: 12 }} />
+                <Area
+                  type="monotone"
+                  dataKey="availability"
+                  name="Availability %"
+                  stroke="#10B981"
+                  fill="#10B981"
+                  fillOpacity={0.18}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="errorRate"
+                  name="Error Rate %"
+                  stroke="#F43F5E"
+                  fill="#F43F5E"
+                  fillOpacity={0.16}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div className="lg:col-span-5 rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-semibold text-white">Incidents by Category &amp; Resolution Trend</h3>
+              <p className="text-xs text-slate-400">Click any category to open filtered Incident Explorer</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('incidents', undefined, { categoryFilter: 'ALL' })}
+              className="text-[11px] font-mono text-cyan-400 hover:text-cyan-300"
+            >
+              ALL →
+            </button>
+          </div>
+          <div className="h-32 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={charts.resolutionTrends}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+                <XAxis dataKey="label" stroke="#64748B" fontSize={11} />
+                <YAxis stroke="#64748B" fontSize={11} allowDecimals={false} />
+                <Tooltip contentStyle={{ backgroundColor: '#070B14', borderColor: '#334155', fontSize: 12 }} />
+                <Bar dataKey="avgMinutes" name="Avg Resolution (m)" fill="#06B6D4" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            {charts.categoryDistribution.slice(0, 6).map((cat) => (
+              <button
+                key={cat.name}
+                type="button"
+                onClick={() => onNavigate('incidents', undefined, { categoryFilter: cat.name })}
+                className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#070B14] hover:border-cyan-500/40 px-2.5 py-1.5 text-xs transition-colors"
+              >
+                <span className="font-mono text-slate-300 truncate">{cat.name}</span>
+                <span className="font-mono tabular-nums text-cyan-300">{cat.value}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Operational Activity + AI Reports + Latest Recoveries + Recent Tickets */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-4 gap-5">
         <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <History className="w-4 h-4 text-cyan-400" />
-              <h3 className="text-sm font-semibold text-white">Operational Activity Timeline</h3>
+              <h3 className="text-sm font-semibold text-white">Operational Timeline</h3>
             </div>
-            <button type="button" onClick={() => onNavigate('audit')} className="text-xs text-cyan-400">
-              Full Log
+            <button type="button" onClick={() => onNavigate('audit')} className="text-xs text-cyan-400 hover:text-cyan-300">
+              Audit Log
             </button>
           </div>
           <div className="space-y-2.5 max-h-64 overflow-y-auto">
             {auditLogs.slice(0, 6).map((ev) => (
-              <div key={ev.id} className="rounded-lg border border-slate-800 bg-[#070B14] p-2.5 text-xs space-y-1">
+              <button
+                key={ev.id}
+                type="button"
+                onClick={() => (ev.incidentId ? onNavigate('audit', ev.incidentId) : onNavigate('audit'))}
+                className="w-full text-left rounded-lg border border-slate-800 bg-[#070B14] hover:border-cyan-500/40 p-2.5 text-xs space-y-1 transition-colors"
+              >
                 <div className="flex items-center justify-between text-[11px] font-mono">
-                  <span className="text-cyan-400">{ev.eventType}</span>
-                  <span className="text-slate-500 tabular-nums">{formatRelativeTime(ev.createdAt)}</span>
+                  <span className="text-cyan-400 truncate">{ev.eventType}</span>
+                  <span className="text-slate-500 tabular-nums shrink-0">{formatRelativeTime(ev.createdAt)}</span>
                 </div>
                 <p className="text-slate-300 line-clamp-2">{ev.description}</p>
-              </div>
+              </button>
             ))}
           </div>
         </div>
 
-        {/* D. AI / Rule-Based Intelligence Summary */}
         <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Brain className="w-4 h-4 text-cyan-400" />
-              <h3 className="text-sm font-semibold text-white">Intelligence Reports</h3>
+              <Brain className="w-4 h-4 text-violet-400" />
+              <h3 className="text-sm font-semibold text-white">Recent Investigations</h3>
             </div>
-            <button type="button" onClick={() => onNavigate('investigation')} className="text-xs text-cyan-400">
-              Engine
+            <button
+              type="button"
+              onClick={() => onNavigate('investigation')}
+              className="text-xs text-violet-400 hover:text-violet-300"
+            >
+              AI Investigation
             </button>
           </div>
           <div className="space-y-2.5">
@@ -435,11 +774,11 @@ export function OverviewPage({
               <button
                 key={inv.id}
                 type="button"
-                onClick={() => onNavigate('root-cause', inv.incidentId)}
-                className="w-full text-left rounded-lg border border-slate-800 bg-[#070B14] p-3 hover:border-slate-700 transition-colors"
+                onClick={() => onNavigate('investigation', inv.incidentId)}
+                className="w-full text-left rounded-lg border border-slate-800 bg-[#070B14] p-3 hover:border-violet-500/40 transition-colors"
               >
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-mono text-cyan-400">{inv.incidentId}</span>
+                  <span className="font-mono text-violet-300">{inv.incidentId}</span>
                   <span className={`font-mono text-[11px] ${inv.provider === 'GEMINI' ? 'text-emerald-400' : 'text-amber-300'}`}>
                     {inv.provider === 'GEMINI' ? 'GEMINI AI' : 'DEMO ANALYZER'}
                   </span>
@@ -452,15 +791,18 @@ export function OverviewPage({
           </div>
         </div>
 
-        {/* Latest Simulated Recoveries & System Health */}
         <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Wrench className="w-4 h-4 text-emerald-400" />
-              <h3 className="text-sm font-semibold text-white">Latest Simulated Recoveries</h3>
+              <h3 className="text-sm font-semibold text-white">Latest Recoveries</h3>
             </div>
-            <button type="button" onClick={() => onNavigate('recovery')} className="text-xs text-cyan-400">
-              Orchestrator
+            <button
+              type="button"
+              onClick={() => onNavigate('recovery')}
+              className="text-xs text-cyan-400 hover:text-cyan-300"
+            >
+              Runbook Execution
             </button>
           </div>
           {summary.latestRecoveries.length === 0 ? (
@@ -468,7 +810,12 @@ export function OverviewPage({
           ) : (
             <div className="space-y-2.5">
               {summary.latestRecoveries.map((exe) => (
-                <div key={exe.id} className="rounded-lg border border-slate-800 bg-[#070B14] p-3 text-xs">
+                <button
+                  key={exe.id}
+                  type="button"
+                  onClick={() => onNavigate('recovery', exe.incidentId)}
+                  className="w-full text-left rounded-lg border border-slate-800 bg-[#070B14] hover:border-emerald-500/40 p-3 text-xs transition-colors"
+                >
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-slate-200">{exe.incidentId} · SIMULATED</span>
                     <span className={exe.status === 'SUCCESS' ? 'text-emerald-400' : 'text-rose-400'}>
@@ -476,7 +823,7 @@ export function OverviewPage({
                     </span>
                   </div>
                   <p className="text-slate-400 mt-1 truncate">{exe.verification.summary}</p>
-                </div>
+                </button>
               ))}
             </div>
           )}
@@ -492,6 +839,47 @@ export function OverviewPage({
               {health ? formatRelativeTime(health.checkedAt) : 'Diagnostics'}
             </button>
           </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <TicketIcon className="w-4 h-4 text-cyan-400" />
+              <h3 className="text-sm font-semibold text-white">Recent IT Tickets</h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('tickets')}
+              className="text-xs text-cyan-400 hover:text-cyan-300"
+            >
+              IT Tickets
+            </button>
+          </div>
+          {tickets.length === 0 ? (
+            <p className="text-xs text-slate-400">No IT tickets created yet.</p>
+          ) : (
+            <div className="space-y-2.5 max-h-64 overflow-y-auto">
+              {tickets.slice(0, 5).map((tkt) => (
+                <button
+                  key={tkt.id}
+                  type="button"
+                  onClick={() => onNavigate('tickets', tkt.incidentId, { ticketId: tkt.id })}
+                  className="w-full text-left rounded-lg border border-slate-800 bg-[#070B14] hover:border-cyan-500/40 p-2.5 text-xs space-y-1 transition-colors"
+                >
+                  <div className="flex items-center justify-between font-mono text-[11px]">
+                    <span className="text-cyan-400">
+                      {tkt.id} · {tkt.incidentId}
+                    </span>
+                    <span className={priorityTextClass(tkt.priority)}>{tkt.priority}</span>
+                  </div>
+                  <p className="text-slate-200 truncate">{tkt.title}</p>
+                  <span className={`font-mono text-[10px] ${ticketStatusTextClass(tkt.status)}`}>
+                    {ticketStatusLabel(tkt.status)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>

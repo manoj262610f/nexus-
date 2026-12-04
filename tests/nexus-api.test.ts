@@ -41,9 +41,9 @@ test('NEXUS AI end-to-end API, NEXUS MART simulation, security guardrails, and r
     const res = await callApi(storage, '/api/v1/dashboard/summary');
     assert.equal(res.status, 200);
     const metrics = res.json.metrics as Record<string, number>;
-    assert.equal(metrics.totalIncidents, 5);
-    assert.ok(metrics.openIncidents >= 2);
-    assert.equal(metrics.resolvedIncidents, 1);
+    assert.equal(metrics.totalIncidents, 11);
+    assert.ok(metrics.openIncidents >= 1);
+    assert.equal(metrics.resolvedIncidents, 7);
   });
 
   await t.test('3. Incident creation, validation errors, updating, and filtering', async () => {
@@ -501,19 +501,31 @@ test('NEXUS AI end-to-end API, NEXUS MART simulation, security guardrails, and r
     assert.equal(validRes.record.stages.length, 9);
   });
 
-  await t.test('11. Enterprise snapshot exposes 6 NEXUS MART services and switches NORMAL/INCIDENT/RECOVERED modes', async () => {
+  await t.test('11. Enterprise snapshot exposes 6 QBite services and switches NORMAL/INCIDENT/RECOVERED modes', async () => {
     const entRes = await callApi(storage, '/api/v1/enterprise');
     assert.equal(entRes.status, 200);
     const enterprise = entRes.json.enterprise as {
       companyName: string;
       simulatedBanner: string;
+      realQBiteConnected: boolean;
+      integrationMode: string;
+      businessPersonas: { persona: string }[];
+      workflows: { id: string; status: string }[];
       services: { id: string; healthStatus: string }[];
-      topology: unknown[];
+      topology: { from: string; to: string }[];
     };
-    assert.equal(enterprise.companyName, 'NEXUS MART');
-    assert.match(enterprise.simulatedBanner, /simulated/i);
+    assert.equal(enterprise.companyName, 'QBite – SVCE Smart Cafe');
+    assert.match(enterprise.simulatedBanner, /simulated|synthetic/i);
+    assert.equal(enterprise.realQBiteConnected, false);
+    assert.equal(enterprise.integrationMode, 'SIMULATION');
+    assert.equal(enterprise.businessPersonas.length, 3);
+    assert.equal(enterprise.workflows.length, 4);
     assert.equal(enterprise.services.length, 6);
-    assert.ok(enterprise.topology.length >= 4);
+    assert.deepEqual(
+      enterprise.services.map((s) => s.id),
+      ['student-portal', 'order-api', 'kitchen-portal', 'firebase-database', 'notification-service', 'admin-portal']
+    );
+    assert.equal(enterprise.topology.length, 7);
 
     const normalRes = await callApi(storage, '/api/v1/enterprise/environment-mode', 'POST', {
       mode: 'NORMAL',
@@ -540,17 +552,19 @@ test('NEXUS AI end-to-end API, NEXUS MART simulation, security guardrails, and r
     assert.equal(incModeRes.json.environmentMode, 'INCIDENT');
   });
 
-  await t.test('12. Scenario Lab lists 5 scenarios and per-scenario reset restores INC-1001 without deleting custom incidents', async () => {
+  await t.test('12. Scenario Lab lists all 11 scenarios (6 QBite + 5 Legacy) and per-scenario reset preserves custom incidents', async () => {
     const scenRes = await callApi(storage, '/api/v1/scenarios');
     assert.equal(scenRes.status, 200);
-    const scenarios = scenRes.json.scenarios as { id: string }[];
-    assert.equal(scenarios.length, 5);
+    const scenarios = scenRes.json.scenarios as { incidentId: string; enterpriseGroup: string }[];
+    assert.equal(scenarios.length, 11);
+    assert.equal(scenarios.filter((s) => s.enterpriseGroup === 'QBITE').length, 6);
+    assert.equal(scenarios.filter((s) => s.enterpriseGroup === 'NEXUS_LEGACY').length, 5);
 
     const resetRes = await callApi(storage, '/api/v1/scenarios/INC-1001/reset', 'POST', {
       actor: 'Test Operator',
     });
     assert.equal(resetRes.status, 200);
-    assert.equal((resetRes.json.incident as { status: string }).status, 'OPEN');
+    assert.equal((resetRes.json.incident as { status: string }).status, 'RESOLVED');
 
     // Custom incident INC-1006 must still exist after resetting INC-1001
     const customStillExists = await callApi(storage, '/api/v1/incidents/INC-1006');
@@ -675,5 +689,560 @@ test('NEXUS AI end-to-end API, NEXUS MART simulation, security guardrails, and r
     assert.equal(copilotData.response.aiGenerated, false);
     assert.equal(copilotData.response.engineLabel, 'RULE-BASED FALLBACK');
     assert.match(copilotData.response.answer, /missing evidence|process|deployment/i);
+  });
+
+  await t.test('17. All 6 QBite incidents (INC-QB001..INC-QB006) inject, investigate across 9 stages, correlate cascades, recover & verify', async () => {
+    const scenarioExpectations: {
+      id: string;
+      service: string;
+      expectedAction: string;
+      pattern: RegExp;
+      workflowId: string;
+      expectedWorkflowStatus?: string;
+    }[] = [
+      {
+        id: 'INC-QB001',
+        service: 'firebase-database',
+        expectedAction: 'SIMULATED_CONNECTION_RETRY',
+        pattern: /write|firebase-database|saturation/i,
+        workflowId: 'WF-STU-ORDER',
+        expectedWorkflowStatus: 'DISRUPTED',
+      },
+      {
+        id: 'INC-QB002',
+        service: 'kitchen-portal',
+        expectedAction: 'SIMULATED_KITCHEN_RESYNC',
+        pattern: /kitchen|cursor|sync/i,
+        workflowId: 'WF-KIT-PREP',
+        expectedWorkflowStatus: 'DISRUPTED',
+      },
+      {
+        id: 'INC-QB003',
+        service: 'student-portal',
+        expectedAction: 'SIMULATED_LATENCY_MITIGATION',
+        pattern: /latency|cache|3890ms/i,
+        workflowId: 'WF-STU-MENU',
+        expectedWorkflowStatus: 'DEGRADED',
+      },
+      {
+        id: 'INC-QB004',
+        service: 'admin-portal',
+        expectedAction: 'SIMULATED_MENU_SYNC_REFRESH',
+        pattern: /menu|invalidation|v414|v418/i,
+        workflowId: 'WF-ADM-OPS',
+        expectedWorkflowStatus: 'DEGRADED',
+      },
+      {
+        id: 'INC-QB005',
+        service: 'notification-service',
+        expectedAction: 'SIMULATED_NOTIFICATION_RETRY',
+        pattern: /notification|dead-letter|throttle/i,
+        workflowId: 'WF-STU-ORDER',
+      },
+      {
+        id: 'INC-QB006',
+        service: 'order-api',
+        expectedAction: 'SIMULATED_MONITOR_ONLY',
+        pattern: /false[- ]positive|transient/i,
+        workflowId: 'WF-ADM-OPS',
+      },
+    ];
+
+    // Ensure clean QBite baseline before testing each scenario individually
+    const resetAllBefore = await callApi(storage, '/api/v1/qbite/reset-all', 'POST', { actor: 'Test Operator' });
+    assert.equal(resetAllBefore.status, 200);
+
+    for (const sc of scenarioExpectations) {
+      // 1. Inject QBite scenario
+      const injectRes = await callApi(storage, `/api/v1/qbite/inject/${sc.id}`, 'POST', { actor: 'Test Operator' });
+      assert.equal(injectRes.status, 200);
+      assert.equal((injectRes.json.incident as { status: string }).status, 'OPEN');
+
+      const entAfterInject = injectRes.json.enterprise as {
+        services: { id: string; healthStatus: string; responseTimeMs: number; errorRatePercent: number }[];
+        workflows: { id: string; status: string }[];
+      };
+      const targetSvc = entAfterInject.services.find((s) => s.id === sc.service);
+      assert.ok(targetSvc, `Missing service ${sc.service}`);
+      if (sc.id !== 'INC-QB006') {
+        assert.notEqual(targetSvc.healthStatus, 'HEALTHY');
+      }
+      if (sc.expectedWorkflowStatus) {
+        const wf = entAfterInject.workflows.find((w) => w.id === sc.workflowId);
+        assert.equal(wf?.status, sc.expectedWorkflowStatus);
+      }
+
+      // 2. Investigate via Demo Analyzer across all 9 stages
+      const invRes = await callApi(storage, `/api/v1/incidents/${sc.id}/investigate`, 'POST', {
+        actor: 'Test Operator',
+        useDemoFallback: true,
+      });
+      assert.equal(invRes.status, 200);
+      assert.equal(invRes.json.success, true);
+      const invData = invRes.json.data as {
+        investigation: {
+          stages: unknown[];
+          report: {
+            incidentId: string;
+            primaryRootCause: string;
+            missingInformation: string[];
+            recommendedRecoveryActions: { actionType: string }[];
+          };
+        };
+      };
+      assert.equal(invData.investigation.stages.length, 9);
+      assert.equal(invData.investigation.report.incidentId, sc.id);
+      assert.match(invData.investigation.report.primaryRootCause, sc.pattern);
+      assert.ok(invData.investigation.report.missingInformation.length >= 1);
+      assert.equal(invData.investigation.report.recommendedRecoveryActions[0].actionType, sc.expectedAction);
+
+      if (sc.id === 'INC-QB006') {
+        assert.ok(!invData.investigation.report.recommendedRecoveryActions.some((a) => a.actionType === 'SIMULATED_RESTART'));
+      }
+
+      // 3. Root-Cause correlation exposes connected dependencies & caution note
+      const analysisRes = await callApi(storage, `/api/v1/incidents/${sc.id}/analysis`);
+      assert.equal(analysisRes.status, 200);
+      const analysisData = analysisRes.json.data as {
+        correlation: {
+          primaryService: string;
+          connectedServices: string[];
+          cascadingRisks: unknown[];
+          cautionNote: string;
+        };
+      };
+      assert.equal(analysisData.correlation.primaryService, sc.service);
+      assert.ok(analysisData.correlation.cascadingRisks.length >= 1);
+      assert.match(analysisData.correlation.cautionNote, /do not assume an identical root cause/i);
+
+      // 4. Generate recovery plan -> verify approval gating -> approve -> execute -> verify metrics
+      const planRes = await callApi(storage, `/api/v1/incidents/${sc.id}/recovery-plan`, 'POST', {
+        actionType: sc.expectedAction,
+        actor: 'Test Operator',
+      });
+      assert.equal(planRes.status, 201);
+      const plan = planRes.json.recoveryPlan as { id: string };
+      const apr = planRes.json.approval as { id: string };
+
+      const blocked = await callApi(storage, `/api/v1/incidents/${sc.id}/execute`, 'POST', {
+        recoveryPlanId: plan.id,
+        approvalId: apr.id,
+        actor: 'Test Operator',
+      });
+      assert.equal(blocked.status, 403);
+
+      const approved = await callApi(storage, `/api/v1/approvals/${apr.id}/approve`, 'POST', {
+        decisionNote: `Approved ${sc.expectedAction} for ${sc.id}`,
+        actor: 'Test Reviewer',
+      });
+      assert.equal(approved.status, 200);
+
+      const execRes = await callApi(storage, `/api/v1/incidents/${sc.id}/execute`, 'POST', {
+        recoveryPlanId: plan.id,
+        approvalId: apr.id,
+        actor: 'Test Operator',
+      });
+      assert.equal(execRes.status, 200);
+      const execution = execRes.json.execution as {
+        simulated: boolean;
+        status: string;
+        verification: {
+          outcome: string;
+          passed: boolean;
+          afterHttpCode: number;
+          beforeResponseTimeMs: number;
+          afterResponseTimeMs: number;
+          beforeErrorRate: number;
+          afterErrorRate: number;
+        };
+      };
+      assert.equal(execution.simulated, true);
+      assert.equal(execution.status, 'SUCCESS');
+      assert.equal(execution.verification.outcome, 'VERIFIED');
+      assert.equal(execution.verification.passed, true);
+      assert.equal(execution.verification.afterHttpCode, 200);
+      assert.ok(execution.verification.afterResponseTimeMs <= execution.verification.beforeResponseTimeMs);
+      assert.ok(execution.verification.afterErrorRate <= execution.verification.beforeErrorRate);
+      assert.equal(execRes.json.incidentStatus, 'RESOLVED');
+    }
+
+    // Confirm audit log captured QBite injection & verification
+    const auditRes = await callApi(storage, '/api/v1/incidents/INC-QB001/audit');
+    assert.equal(auditRes.status, 200);
+    const qb001Events = (auditRes.json.auditLogs as { eventType: string }[]).map((e) => e.eventType);
+    assert.ok(qb001Events.includes('QBITE_INCIDENT_INJECTED'));
+    assert.ok(qb001Events.includes('VERIFICATION_COMPLETED'));
+  });
+
+  await t.test('18. QBite per-scenario reset, reset-all, and repeatable injection preserve custom incidents', async () => {
+    const inject1 = await callApi(storage, '/api/v1/qbite/inject/INC-QB001', 'POST', { actor: 'Test Operator' });
+    assert.equal(inject1.status, 200);
+    assert.equal((inject1.json.incident as { status: string }).status, 'OPEN');
+
+    const reset1 = await callApi(storage, '/api/v1/qbite/reset/INC-QB001', 'POST', { actor: 'Test Operator' });
+    assert.equal(reset1.status, 200);
+    assert.equal((reset1.json.incident as { status: string }).status, 'RESOLVED');
+
+    const reInject1 = await callApi(storage, '/api/v1/qbite/inject/INC-QB001', 'POST', { actor: 'Test Operator' });
+    assert.equal(reInject1.status, 200);
+    assert.equal((reInject1.json.incident as { status: string }).status, 'OPEN');
+
+    const resetAll = await callApi(storage, '/api/v1/qbite/reset-all', 'POST', { actor: 'Test Operator' });
+    assert.equal(resetAll.status, 200);
+    const ent = resetAll.json.enterprise as {
+      services: { healthStatus: string }[];
+      workflows: { status: string }[];
+    };
+    assert.ok(ent.services.every((s) => s.healthStatus === 'HEALTHY'));
+    assert.ok(ent.workflows.every((w) => w.status === 'OPERATIONAL'));
+
+    // Custom incidents from earlier tests must remain intact
+    const custom1006 = await callApi(storage, '/api/v1/incidents/INC-1006');
+    assert.equal(custom1006.status, 200);
+  });
+
+  await t.test('19. QBite Integration Adapter keeps real QBite disconnected, blocks REAL_QBITE mode, and passes simulation self-test', async () => {
+    const statusRes = await callApi(storage, '/api/v1/integration/status');
+    assert.equal(statusRes.status, 200);
+    const integration = statusRes.json.integration as {
+      statusMessage: string;
+      activeMode: string;
+      simulationStatus: string;
+      realQBiteStatus: string;
+      realQBiteConfigured: boolean;
+      futureRecoveryActions: { executionStatus: string }[];
+    };
+    assert.equal(
+      integration.statusMessage,
+      'QBite live integration is prepared but not connected. The current environment is using synthetic demonstration data.'
+    );
+    assert.equal(integration.activeMode, 'SIMULATION');
+    assert.equal(integration.simulationStatus, 'ACTIVE');
+    assert.equal(integration.realQBiteStatus, 'NOT_CONNECTED');
+    assert.equal(integration.realQBiteConfigured, false);
+    assert.ok(integration.futureRecoveryActions.every((a) => a.executionStatus === 'SIMULATION_ONLY'));
+
+    // Attempting to switch to REAL_QBITE must stay in SIMULATION MODE cleanly
+    const modeSwitchRes = await callApi(storage, '/api/v1/integration/mode', 'POST', {
+      mode: 'REAL_QBITE',
+      actor: 'Test Operator',
+    });
+    assert.equal(modeSwitchRes.status, 200);
+    assert.equal(modeSwitchRes.json.switched, false);
+    assert.equal(modeSwitchRes.json.activeMode, 'SIMULATION');
+
+    // Run integration adapter self-test
+    const testRes = await callApi(storage, '/api/v1/integration/test', 'POST', { actor: 'Test Operator' });
+    assert.equal(testRes.status, 200);
+    const checks = testRes.json.checks as { sourceAdapter: string; simulated: boolean; ok: boolean }[];
+    assert.equal(checks.length, 2);
+    assert.equal(checks[0].sourceAdapter, 'QBiteSimulationAdapter');
+    assert.equal(checks[0].simulated, true);
+    assert.equal(checks[1].sourceAdapter, 'QBiteLiveAdapter');
+    assert.equal(checks[1].ok, false);
+  });
+
+  await t.test('20. Malformed or partial stored investigation records are safely normalized without .report crashes', async () => {
+    // Inject a partial investigation record lacking report fields directly into storage
+    await storage.addInvestigation({
+      id: 'INV-PARTIAL-TEST',
+      incidentId: 'INC-QB001',
+      provider: 'DEMO_DETERMINISTIC',
+      modelName: 'demo-test',
+      apiStatus: 'DEMO_FALLBACK',
+      status: 'COMPLETED',
+      stages: [],
+      report: undefined,
+      createdAt: new Date().toISOString(),
+    } as unknown as Parameters<typeof storage.addInvestigation>[0]);
+
+    const analysisRes = await callApi(storage, '/api/v1/incidents/INC-QB001/analysis');
+    assert.equal(analysisRes.status, 200);
+    assert.equal(analysisRes.json.success, true);
+    const data = analysisRes.json.data as {
+      latestInvestigation: { report: { incidentId: string; primaryRootCause: string; observedEvidence: unknown[] } };
+      report: { incidentId: string };
+    };
+    assert.equal(data.latestInvestigation.report.incidentId, 'INC-QB001');
+    assert.ok(typeof data.latestInvestigation.report.primaryRootCause === 'string');
+    assert.ok(Array.isArray(data.latestInvestigation.report.observedEvidence));
+    assert.equal(data.report.incidentId, 'INC-QB001');
+  });
+
+  await t.test('21. PS 2.1 Runbook Library exposes RB-001..RB-009 and supports Admin Create/Edit', async () => {
+    const listRes = await callApi(storage, '/api/v1/runbooks');
+    assert.equal(listRes.status, 200);
+    const runbooks = listRes.json.runbooks as { id: string; name: string; preconditions: string[]; rollbackInstructions: string }[];
+    assert.ok(runbooks.length >= 9);
+    for (let i = 1; i <= 9; i++) {
+      const expectedId = `RB-${String(i).padStart(3, '0')}`;
+      const rb = runbooks.find((r) => r.id === expectedId);
+      assert.ok(rb, `Missing predefined runbook ${expectedId}`);
+      assert.ok(rb.preconditions.length >= 1);
+      assert.ok(rb.rollbackInstructions.length >= 5);
+    }
+
+    const createRb = await callApi(storage, '/api/v1/runbooks', 'POST', {
+      name: 'POS Kiosk Token Refresh',
+      description: 'Refreshes simulated kiosk session tokens for campus express pickup counter.',
+      category: 'APPLICATION',
+      targetServices: ['student-portal', 'order-api'],
+      actionType: 'SIMULATED_CACHE_CLEAR',
+      riskLevel: 'LOW',
+      actor: 'Test Admin',
+    });
+    assert.equal(createRb.status, 201);
+    const createdRb = createRb.json.runbook as { id: string; isCustom: boolean };
+    assert.equal(createdRb.id, 'RB-010');
+    assert.equal(createdRb.isCustom, true);
+
+    const updateRb = await callApi(storage, '/api/v1/runbooks/RB-010', 'PATCH', {
+      name: 'POS Kiosk Session & Token Refresh',
+      description: 'Updated simulated kiosk session recovery procedure.',
+      riskLevel: 'MEDIUM',
+      actor: 'Test Admin',
+    });
+    assert.equal(updateRb.status, 200);
+    assert.equal((updateRb.json.runbook as { riskLevel: string }).riskLevel, 'MEDIUM');
+  });
+
+  await t.test('22. PS 2.1 Synthetic Alert Import creates Incident, Ticket, Auto-Triage, and Audit entries', async () => {
+    const impRes = await callApi(storage, '/api/v1/alerts/import', 'POST', {
+      title: 'Synthetic Alert: kitchen-portal order stream lag >45s',
+      description: 'Kitchen display missed 5 paid lunch orders due to stalled cursor.',
+      affectedService: 'kitchen-portal',
+      category: 'APPLICATION',
+      severity: 'HIGH',
+      autoTriage: true,
+      actor: 'Test Monitor Feed',
+    });
+    assert.equal(impRes.status, 201);
+    const inc = impRes.json.incident as { id: string };
+    const ticket = impRes.json.ticket as { id: string; status: string; priority: string; selectedRunbookId: string | null };
+    const triage = impRes.json.triage as { recommendedRunbookId: string | null; confidenceScore: number };
+    assert.ok(inc.id);
+    assert.equal(ticket.status, 'TRIAGED');
+    assert.equal(ticket.priority, 'P2');
+    assert.ok(triage.confidenceScore >= 50);
+    assert.equal(triage.recommendedRunbookId, 'RB-007');
+    assert.equal(ticket.selectedRunbookId, 'RB-007');
+  });
+
+  await t.test('23. PS 2.1 Runbook Recommendation strictly uses library runbooks and blocks unmet preconditions', async () => {
+    const ticketCreate = await callApi(storage, '/api/v1/tickets', 'POST', {
+      title: 'Order submission timeout without attached logs yet',
+      description: 'Reported order submission error from student-portal without diagnostic logs attached.',
+      affectedService: 'order-api',
+      category: 'DATABASE',
+      severity: 'CRITICAL',
+      priority: 'P1',
+      actor: 'Test Operator',
+    });
+    assert.equal(ticketCreate.status, 201);
+    const incId = (ticketCreate.json.incident as { id: string }).id;
+    const tktId = (ticketCreate.json.ticket as { id: string }).id;
+
+    // Without diagnostic logs attached, recommendation must flag preconditionsSatisfied = false
+    const blockedRec = await callApi(storage, `/api/v1/incidents/${incId}/runbook-recommendation`);
+    assert.equal(blockedRec.status, 200);
+    const rec1 = blockedRec.json.recommendation as {
+      selectedRunbookId: string | null;
+      preconditionsSatisfied: boolean;
+      blockedReason: string | null;
+    };
+    assert.ok(rec1.selectedRunbookId && /^RB-\d{3}$/.test(rec1.selectedRunbookId));
+    assert.equal(rec1.preconditionsSatisfied, false);
+    assert.ok(rec1.blockedReason && rec1.blockedReason.length > 5);
+
+    // Attach logs & investigate -> preconditions satisfied and library runbook selected cleanly
+    await callApi(storage, `/api/v1/incidents/${incId}/logs`, 'POST', {
+      sourceName: 'order-api-diag.log',
+      submittedBy: 'Test Operator',
+      rawContent: '2026-12-03T14:00:00Z ERROR [order-api] POST /api/orders HTTP 503 database write pool saturated',
+    });
+    await callApi(storage, `/api/v1/incidents/${incId}/investigate`, 'POST', {
+      actor: 'Test Operator',
+      useDemoFallback: true,
+    });
+
+    const readyRec = await callApi(storage, `/api/v1/incidents/${incId}/runbook-recommendation`);
+    assert.equal(readyRec.status, 200);
+    const rec2 = readyRec.json.recommendation as {
+      selectedRunbookId: string | null;
+      preconditionsSatisfied: boolean;
+      alternatives: unknown[];
+    };
+    assert.ok(rec2.selectedRunbookId && /^RB-\d{3}$/.test(rec2.selectedRunbookId));
+    assert.equal(rec2.preconditionsSatisfied, true);
+    assert.ok(Array.isArray(rec2.alternatives));
+
+    // Confirm ticket transitioned to INVESTIGATING
+    const tktRes = await callApi(storage, `/api/v1/tickets/${tktId}`);
+    assert.equal((tktRes.json.ticket as { status: string }).status, 'INVESTIGATING');
+  });
+
+  await t.test('24. PS 2.1 Ticket Guardrails block premature RESOLVED, reflect failures, and support Cancel/Rollback/Retry/Escalate/Reopen', async () => {
+    const ticketCreate = await callApi(storage, '/api/v1/tickets', 'POST', {
+      title: 'Notification delivery dead-letter overflow',
+      description: 'Student order-ready notifications delayed in notification-service worker.',
+      affectedService: 'notification-service',
+      category: 'NETWORK',
+      severity: 'HIGH',
+      diagnosticLogs: '2026-12-03T14:10:00Z ERROR [notification-service] HTTP 429 dead-letter overflow 22 msgs',
+      actor: 'Test Operator',
+    });
+    assert.equal(ticketCreate.status, 201);
+    const incId = (ticketCreate.json.incident as { id: string }).id;
+    const tktId = (ticketCreate.json.ticket as { id: string }).id;
+
+    // Premature manual resolution must be rejected (409 VERIFICATION_REQUIRED)
+    const prematureResolve = await callApi(storage, `/api/v1/tickets/${tktId}`, 'PATCH', {
+      status: 'RESOLVED',
+      actor: 'Test Operator',
+    });
+    assert.equal(prematureResolve.status, 409);
+    assert.equal((prematureResolve.json.error as { code: string }).code, 'VERIFICATION_REQUIRED');
+
+    // Create plan linked to RB-009, approve, and simulate verification failure -> ticket FAILED
+    const planRes = await callApi(storage, `/api/v1/incidents/${incId}/recovery-plan`, 'POST', {
+      actionType: 'SIMULATED_NOTIFICATION_RETRY',
+      runbookId: 'RB-009',
+      actor: 'Test Operator',
+    });
+    assert.equal(planRes.status, 201);
+    const plan1 = planRes.json.recoveryPlan as { id: string; runbookId: string };
+    const apr1 = planRes.json.approval as { id: string };
+    assert.equal(plan1.runbookId, 'RB-009');
+
+    await callApi(storage, `/api/v1/approvals/${apr1.id}/approve`, 'POST', { actor: 'Test Reviewer' });
+    const execFail = await callApi(storage, `/api/v1/incidents/${incId}/execute`, 'POST', {
+      recoveryPlanId: plan1.id,
+      approvalId: apr1.id,
+      actor: 'Test Operator',
+      simulateVerificationFailure: true,
+    });
+    assert.equal(execFail.status, 200);
+    const exe1 = execFail.json.execution as {
+      id: string;
+      status: string;
+      stepResults: { status: string }[];
+    };
+    assert.equal(exe1.status, 'FAILED');
+    assert.ok(exe1.stepResults.some((s) => s.status === 'FAILED'));
+    assert.equal((execFail.json.ticket as { status: string }).status, 'FAILED');
+
+    // Rollback + Cancel + Safe Retry controls
+    const rollbackRes = await callApi(storage, `/api/v1/executions/${exe1.id}/rollback`, 'POST', { actor: 'Test Operator' });
+    assert.equal(rollbackRes.status, 200);
+    assert.equal((rollbackRes.json.execution as { status: string; rolledBack: boolean }).status, 'ROLLED_BACK');
+    assert.equal((rollbackRes.json.execution as { rolledBack: boolean }).rolledBack, true);
+
+    const retryRes = await callApi(storage, `/api/v1/recovery-plans/${plan1.id}/retry`, 'POST', { actor: 'Test Operator' });
+    assert.equal(retryRes.status, 201);
+    const plan2 = retryRes.json.recoveryPlan as { id: string };
+    const apr2 = retryRes.json.approval as { id: string };
+    await callApi(storage, `/api/v1/approvals/${apr2.id}/approve`, 'POST', { actor: 'Test Reviewer' });
+
+    const execPass = await callApi(storage, `/api/v1/incidents/${incId}/execute`, 'POST', {
+      recoveryPlanId: plan2.id,
+      approvalId: apr2.id,
+      actor: 'Test Operator',
+    });
+    assert.equal(execPass.status, 200);
+    const ticketAfterPass = execPass.json.ticket as {
+      status: string;
+      verificationResult: string;
+      resolutionNotes: string | null;
+    };
+    assert.equal(ticketAfterPass.status, 'RESOLVED');
+    assert.equal(ticketAfterPass.verificationResult, 'VERIFIED');
+    assert.ok(ticketAfterPass.resolutionNotes && ticketAfterPass.resolutionNotes.length > 10);
+
+    // Reopen & Escalate work cleanly and leave real audit trail
+    const reopenRes = await callApi(storage, `/api/v1/tickets/${tktId}`, 'PATCH', {
+      action: 'REOPEN',
+      actor: 'Test Operator',
+    });
+    assert.equal(reopenRes.status, 200);
+    assert.equal((reopenRes.json.ticket as { status: string }).status, 'REOPENED');
+
+    const escRes = await callApi(storage, `/api/v1/tickets/${tktId}`, 'PATCH', {
+      action: 'ESCALATE',
+      actor: 'Test Operator',
+    });
+    assert.equal(escRes.status, 200);
+    assert.equal((escRes.json.ticket as { status: string }).status, 'ESCALATED');
+  });
+
+  await t.test('25. PS 2.1 Repeatable Live Guided Demo completes end-to-end lifecycle & populates Scorecard', async () => {
+    const demoRes = await callApi(storage, '/api/v1/demo/live-qbite-incident', 'POST', {
+      actor: 'Live Demo Operator',
+    });
+    assert.equal(demoRes.status, 201);
+    const inc = demoRes.json.incident as { id: string };
+    const ticket = demoRes.json.ticket as { id: string; status: string };
+    assert.equal(ticket.status, 'NEW');
+
+    // Triage -> Investigate -> Recommend Runbook -> Plan -> Approve -> Execute -> Verify -> Ticket RESOLVED
+    const triageRes = await callApi(storage, `/api/v1/incidents/${inc.id}/triage`, 'POST', {
+      actor: 'Live Demo Operator',
+      useDemoFallback: true,
+    });
+    assert.equal(triageRes.status, 200);
+
+    const invRes = await callApi(storage, `/api/v1/incidents/${inc.id}/investigate`, 'POST', {
+      actor: 'Live Demo Operator',
+      useDemoFallback: true,
+    });
+    assert.equal(invRes.status, 200);
+
+    const recRes = await callApi(storage, `/api/v1/incidents/${inc.id}/runbook-recommendation`);
+    assert.equal(recRes.status, 200);
+    const rec = recRes.json.recommendation as {
+      selectedRunbook: { id: string; actionType: string };
+      preconditionsSatisfied: boolean;
+    };
+    assert.equal(rec.preconditionsSatisfied, true);
+    assert.ok(['RB-003', 'RB-006'].includes(rec.selectedRunbook.id));
+
+    const planRes = await callApi(storage, `/api/v1/incidents/${inc.id}/recovery-plan`, 'POST', {
+      actionType: rec.selectedRunbook.actionType,
+      runbookId: rec.selectedRunbook.id,
+      actor: 'Live Demo Operator',
+    });
+    assert.equal(planRes.status, 201);
+    const plan = planRes.json.recoveryPlan as { id: string };
+    const apr = planRes.json.approval as { id: string };
+
+    await callApi(storage, `/api/v1/approvals/${apr.id}/approve`, 'POST', {
+      decisionNote: 'Verified guided live demo execution',
+      actor: 'Live Demo Reviewer',
+    });
+    const exeRes = await callApi(storage, `/api/v1/incidents/${inc.id}/execute`, 'POST', {
+      recoveryPlanId: plan.id,
+      approvalId: apr.id,
+      actor: 'Live Demo Operator',
+    });
+    assert.equal(exeRes.status, 200);
+    assert.equal((exeRes.json.ticket as { status: string }).status, 'RESOLVED');
+
+    const scorecardRes = await callApi(storage, '/api/v1/scorecard');
+    assert.equal(scorecardRes.status, 200);
+    const sc = scorecardRes.json.scorecard as {
+      syntheticBanner: string;
+      totalIncidentsReceived: number;
+      automaticallyClassifiedIncidents: number;
+      correctRunbookMatches: number;
+      approvedRecoveries: number;
+      successfulRecoveries: number;
+      verifiedResolutions: number;
+    };
+    assert.match(sc.syntheticBanner, /simulated|demonstration/i);
+    assert.ok(sc.totalIncidentsReceived >= 14);
+    assert.ok(sc.automaticallyClassifiedIncidents >= 6);
+    assert.ok(sc.correctRunbookMatches >= 5);
+    assert.ok(sc.approvedRecoveries >= 3);
+    assert.ok(sc.successfulRecoveries >= 3);
+    assert.ok(sc.verifiedResolutions >= 3);
   });
 });

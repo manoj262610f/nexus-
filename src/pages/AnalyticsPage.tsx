@@ -45,7 +45,7 @@ export function AnalyticsPage({ onToast }: AnalyticsPageProps) {
         <div>
           <div className="flex items-center gap-2 text-xs font-mono text-cyan-400">
             <BarChart3 className="w-3.5 h-3.5" />
-            <span>DEMO ANALYTICS · SIMULATED NEXUS MART DATA ONLY</span>
+            <span>DEMO ANALYTICS · SIMULATED QBITE – SVCE SMART CAFE DATA ONLY</span>
           </div>
           <h2 className="text-lg font-semibold text-white mt-1">Intelligence Analytics &amp; Reporting</h2>
           <p className="text-xs text-slate-400">
@@ -92,7 +92,7 @@ export function AnalyticsPage({ onToast }: AnalyticsPageProps) {
           )}
           <a
             href={csvUrl}
-            download="nexus-mart-demo-incidents-report.csv"
+            download="qbite-nexus-incidents-report.csv"
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium"
           >
             <Download className="w-3.5 h-3.5" />
