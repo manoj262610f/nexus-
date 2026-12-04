@@ -40,16 +40,7 @@ function isProductionBuildMode(): boolean {
 }
 
 function shouldEnableViteHmr(): boolean {
-  if (process.env.DISABLE_HMR === 'true' || isProductionBuildMode()) return false;
-  if (
-    process.env.NGINX_PORT ||
-    process.env.K_SERVICE ||
-    process.env.CLOUD_RUN_JOB ||
-    (process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL')
-  ) {
-    return false;
-  }
-  return process.env.ENABLE_HMR === 'true';
+  return process.env.DISABLE_HMR !== 'true' && !isProductionBuildMode();
 }
 
 export function createPreviewStorage(): DemoStorageAdapter {
@@ -167,13 +158,15 @@ export async function createServerApp(httpServer?: http.Server) {
   } else {
     const { createServer: createViteServer } = await import('vite');
     const enableHmr = shouldEnableViteHmr() && Boolean(httpServer);
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
         host: '0.0.0.0',
         allowedHosts: true,
-        hmr: enableHmr ? { server: httpServer, path: '/__vite_hmr' } : false,
-        watch: process.env.DISABLE_HMR === 'true' ? null : {},
+        ws: httpServer ? { server: httpServer, path: '/__vite_hmr' } : false,
+        hmr: enableHmr,
+        watch: disableHmr ? null : {},
       },
       appType: 'spa',
     });
