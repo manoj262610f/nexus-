@@ -86,7 +86,7 @@ export function ScenarioLabPage({
     } finally {
       setLoading(false);
     }
-  }, [onToast]);
+  }, [isDemoMode, onToast]);
 
   useEffect(() => {
     void loadScenarios();

@@ -1,5 +1,6 @@
 import { AlertTriangle, Brain, FileUp, Search, ShieldAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi } from '../services/api';
 import type { DiagnosticLogRecord, Incident } from '../types/nexus';
 import { formatTimestamp } from '../utils/format';
@@ -26,6 +27,7 @@ export function LogsPage({
   onNavigate,
   onToast,
 }: LogsPageProps) {
+  const { isDemoMode } = useOperatingMode();
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [logs, setLogs] = useState<DiagnosticLogRecord[]>([]);
   const [activeLogId, setActiveLogId] = useState<string | null>(null);
@@ -59,7 +61,7 @@ export function LogsPage({
 
   useEffect(() => {
     void loadData();
-  }, [selectedIncidentId]);
+  }, [selectedIncidentId, isDemoMode]);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];

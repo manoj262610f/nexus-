@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { ToastMessage } from '../components/Toast';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi } from '../services/api';
 import type { IntegrationStatusReport, QBiteIntegrationMode } from '../types/nexus';
 
@@ -21,6 +22,7 @@ interface QBiteIntegrationPageProps {
 }
 
 export function QBiteIntegrationPage({ operatorName, onRefreshShell, onToast }: QBiteIntegrationPageProps) {
+  const { isDemoMode } = useOperatingMode();
   const [report, setReport] = useState<IntegrationStatusReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [testing, setTesting] = useState(false);
@@ -37,7 +39,7 @@ export function QBiteIntegrationPage({ operatorName, onRefreshShell, onToast }: 
     } finally {
       setLoading(false);
     }
-  }, [onToast]);
+  }, [isDemoMode, onToast]);
 
   useEffect(() => {
     void loadStatus();
@@ -126,9 +128,11 @@ export function QBiteIntegrationPage({ operatorName, onRefreshShell, onToast }: 
             </div>
             <h2 className="text-base sm:text-lg font-semibold text-white">{report.statusMessage}</h2>
             <p className="text-xs text-slate-200/80">
-              {report.realQBiteStatus === 'CONNECTED_READ_ONLY'
-                ? 'Read-only Firestore telemetry access verified on named database. Live writes and automated recovery remain disabled.'
-                : 'Read-only Firestore connector awaits valid server-side service-account credentials. Live writes and order modifications remain disabled.'}
+              {isDemoMode
+                ? 'DEMO MODE active: external Firestore, Gemini AI, and live QBite connections are strictly isolated. Simulation runs locally.'
+                : report.realQBiteStatus === 'CONNECTED_READ_ONLY'
+                  ? 'Read-only Firestore telemetry access verified on named database. Live writes and automated recovery remain disabled.'
+                  : 'Read-only Firestore connector awaits valid server-side service-account credentials. Live writes and order modifications remain disabled.'}
             </p>
           </div>
         </div>
@@ -309,7 +313,11 @@ export function QBiteIntegrationPage({ operatorName, onRefreshShell, onToast }: 
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Database className="w-4 h-4 text-cyan-400" />
-              <h3 className="text-sm font-semibold text-white">Verified QBite Firestore Domain Contracts (Read-Only, Zero PII)</h3>
+              <h3 className="text-sm font-semibold text-white">
+                {isDemoMode
+                  ? 'QBite Simulated Domain Contracts (Offline Demo Schema)'
+                  : 'Verified QBite Firestore Domain Contracts (Read-Only, Zero PII)'}
+              </h3>
             </div>
             <span className="text-[11px] font-mono text-slate-400">NAMED DATABASE PROJECTION</span>
           </div>

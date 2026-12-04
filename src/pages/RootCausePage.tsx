@@ -16,6 +16,7 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { DependencyTopology } from '../components/DependencyTopology';
 import type { ToastMessage } from '../components/Toast';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi } from '../services/api';
 import type {
   DiagnosticLogRecord,
@@ -41,6 +42,7 @@ export function RootCausePage({
   onNavigate,
   onToast,
 }: RootCausePageProps) {
+  const { isDemoMode } = useOperatingMode();
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [activeIncident, setActiveIncident] = useState<Incident | null>(null);
   const [latestInvestigation, setLatestInvestigation] = useState<InvestigationRecord | null>(null);
@@ -69,7 +71,7 @@ export function RootCausePage({
         setLoading(false);
         onToast('error', 'Failed to load incidents', err instanceof Error ? err.message : undefined);
       });
-  }, []);
+  }, [isDemoMode]);
 
   const loadData = useCallback(async (id: string) => {
     if (!id) {
@@ -104,7 +106,7 @@ export function RootCausePage({
       setLatestInvestigation(null);
       setLoading(false);
     }
-  }, [targetId, loadData]);
+  }, [targetId, isDemoMode, loadData]);
 
   const report = latestInvestigation?.report ?? null;
   const hypotheses = report?.hypotheses ?? [];
@@ -130,7 +132,7 @@ export function RootCausePage({
               className="w-full rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-xs text-slate-100 disabled:opacity-50"
             >
               {incidents.length === 0 ? (
-                <option value="">No active incidents in Firestore</option>
+                <option value="">{isDemoMode ? 'No active incidents in Demo Store' : 'No active incidents in Firestore'}</option>
               ) : (
                 incidents.map((inc) => (
                   <option key={inc.id} value={inc.id}>
@@ -194,7 +196,9 @@ export function RootCausePage({
       ) : !targetId ? (
         <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-10 text-center space-y-3">
           <GitBranch className="w-8 h-8 text-violet-400 mx-auto" />
-          <h3 className="text-base font-semibold text-white">No Incidents Available in Firestore</h3>
+          <h3 className="text-base font-semibold text-white">
+            {isDemoMode ? 'No Incidents Available in Demo Store' : 'No Incidents Available in Firestore'}
+          </h3>
           <p className="text-xs text-slate-400 max-w-md mx-auto">
             Create an incident or inject a QBite scenario first, then run an AI Investigation to populate the causal graph.
           </p>

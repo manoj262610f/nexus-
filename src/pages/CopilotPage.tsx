@@ -1,6 +1,7 @@
 import { AlertTriangle, Bot, Brain, Shield } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { CopilotPanel } from '../components/CopilotPanel';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi } from '../services/api';
 import type { Incident, IncidentAnalysisData } from '../types/nexus';
 import type { NavTab } from '../types/nav';
@@ -19,6 +20,7 @@ export function CopilotPage({
   onSelectIncident,
   onNavigate,
 }: CopilotPageProps) {
+  const { isDemoMode } = useOperatingMode();
   const targetId = selectedIncidentId || incidents[0]?.id || '';
   const [analysis, setAnalysis] = useState<IncidentAnalysisData | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
@@ -47,7 +49,7 @@ export function CopilotPage({
     return () => {
       active = false;
     };
-  }, [targetId]);
+  }, [targetId, isDemoMode]);
 
   const activeIncident = analysis?.incident || incidents.find((i) => i.id === targetId) || null;
   const hasReport = Boolean(analysis?.latestInvestigation?.report);
@@ -75,7 +77,7 @@ export function CopilotPage({
             className="rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-slate-100 disabled:opacity-50"
           >
             {incidents.length === 0 ? (
-              <option value="">No active incidents in Firestore</option>
+              <option value="">{isDemoMode ? 'No active incidents in Demo Store' : 'No active incidents in Firestore'}</option>
             ) : (
               incidents.map((inc) => (
                 <option key={inc.id} value={inc.id}>

@@ -9,6 +9,7 @@ import {
   Ticket,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi } from '../services/api';
 import type { NavTab } from '../types/nav';
 import type { ITTicket, TicketPriority, TicketStatus } from '../types/nexus';
@@ -62,6 +63,7 @@ export function TicketsPage({
   onToast,
   onDataChanged,
 }: TicketsPageProps) {
+  const { isDemoMode } = useOperatingMode();
   const [tickets, setTickets] = useState<ITTicket[]>([]);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(selectedTicketIdProp ?? null);
   const [statusFilter, setStatusFilter] = useState<'ALL' | TicketStatus>('ALL');
@@ -115,7 +117,7 @@ export function TicketsPage({
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, priorityFilter, search, selectedIncidentId, handleSelectTicket, onToast]);
+  }, [statusFilter, priorityFilter, search, selectedIncidentId, isDemoMode, handleSelectTicket, onToast]);
 
   useEffect(() => {
     void loadTickets();

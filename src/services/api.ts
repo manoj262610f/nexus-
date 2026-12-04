@@ -22,6 +22,7 @@ import type {
   InvestigateIncidentData,
   InvestigationRecord,
   InvestigationReport,
+  LiveDemoTriggerResult,
   QBiteIntegrationMode,
   RecoveryActionType,
   RecoveryPlan,
@@ -45,6 +46,14 @@ import { ApiError } from './apiError';
 export { ApiError };
 
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
+  if (getOperatingMode() === 'DEMO') {
+    throw new ApiError(
+      `External network/Firestore request (${url}) blocked while DEMO MODE is active.`,
+      403,
+      'DEMO_MODE_ISOLATED'
+    );
+  }
+
   const mergedHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options?.headers as Record<string, string>) || {}),
@@ -777,7 +786,7 @@ export const liveNexusApi = {
     }),
 
   triggerLiveDemo: (actor: string) =>
-    requestJson<{ incident: Incident; log: DiagnosticLogRecord; ticket: ITTicket }>('/api/v1/demo/live-qbite-incident', {
+    requestJson<LiveDemoTriggerResult>('/api/v1/demo/live-qbite-incident', {
       method: 'POST',
       body: JSON.stringify({ actor }),
     }),

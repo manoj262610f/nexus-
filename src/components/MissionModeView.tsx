@@ -28,6 +28,7 @@ import type {
   InvestigationRecord,
   RecoveryPlan,
   RunbookRecommendation,
+  SimulatedOrderFlowStep,
 } from '../types/nexus';
 import {
   approvalStatusLabel,
@@ -91,7 +92,7 @@ export function MissionModeView({
   onRefreshShell,
   onToast,
 }: MissionModeViewProps) {
-  const { isDemoMode } = useOperatingMode();
+  const { isDemoMode, setMode } = useOperatingMode();
   const defaultId = initialIncidentId || 'INC-QB001';
   const [scenarioId, setScenarioId] = useState(defaultId);
   const [stepIndex, setStepIndex] = useState(0);
@@ -99,6 +100,7 @@ export function MissionModeView({
   const [bundle, setBundle] = useState<IncidentDetailBundle | null>(null);
   const [analysisData, setAnalysisData] = useState<IncidentAnalysisData | null>(null);
   const [recommendation, setRecommendation] = useState<RunbookRecommendation | null>(null);
+  const [orderFlowSteps, setOrderFlowSteps] = useState<SimulatedOrderFlowStep[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -119,7 +121,12 @@ export function MissionModeView({
       setAnalysisData(analysis);
       setRecommendation(recRes?.recommendation ?? null);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Scenario record not found in Firestore yet.';
+      const msg =
+        err instanceof Error
+          ? err.message
+          : isDemoMode
+            ? 'Scenario record not found in Demo Sandbox yet.'
+            : 'Scenario record not found in Firestore yet.';
       setBundle(null);
       setAnalysisData(null);
       setRecommendation(null);
@@ -128,7 +135,7 @@ export function MissionModeView({
     } finally {
       setLoading(false);
     }
-  }, [scenarioId, onToast]);
+  }, [scenarioId, isDemoMode, onToast]);
 
   useEffect(() => {
     void loadBundle();
@@ -181,17 +188,18 @@ export function MissionModeView({
     setBusy(true);
     try {
       const res = await nexusApi.triggerLiveDemo(operatorName);
+      setOrderFlowSteps(res.simulatedOrderFlow ?? []);
       setScenarioId(res.incident.id);
       setStepIndex(3);
       await nexusApi.runTriage(res.incident.id, operatorName, true);
-      await onRefreshShell();
+      await Promise.all([loadBundle(), onRefreshShell()]);
       onToast(
         'success',
-        `Live Demo Triggered (${res.incident.id})`,
+        isDemoMode ? `Student Order Demo Triggered (${res.incident.id})` : `Live Demo Triggered (${res.incident.id})`,
         `Ticket ${res.ticket.id} created & auto-triaged from simulated student order failure.`
       );
     } catch (err) {
-      onToast('error', 'Live demo trigger failed', err instanceof Error ? err.message : undefined);
+      onToast('error', 'Student Order Demo trigger failed', err instanceof Error ? err.message : undefined);
     } finally {
       setBusy(false);
     }
@@ -271,6 +279,18 @@ export function MissionModeView({
       <header className="border-b border-slate-800 bg-[#0B1220] px-6 py-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <span className="font-mono text-xs text-violet-400 font-semibold">NEXUS MISSION MODE</span>
+          <button
+            type="button"
+            onClick={() => setMode(isDemoMode ? 'LIVE' : 'DEMO')}
+            title="Switch Operating Mode (DEMO Sandbox vs LIVE Stack)"
+            className={`px-2.5 py-1 rounded border text-[11px] font-mono font-semibold transition-colors ${
+              isDemoMode
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+                : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
+            }`}
+          >
+            {isDemoMode ? 'DEMO SANDBOX (OFFLINE)' : 'LIVE MODE'}
+          </button>
           <span className="text-slate-600" aria-hidden="true">|</span>
           <select
             value={scenarioId}
@@ -282,7 +302,9 @@ export function MissionModeView({
           >
             {isCustomLiveScenario && (
               <optgroup label="Active Incident">
-                <option value={scenarioId}>{scenarioId} (Active / Firestore Incident)</option>
+                <option value={scenarioId}>
+                  {scenarioId} ({isDemoMode ? 'Active Demo Incident' : 'Active / Firestore Incident'})
+                </option>
               </optgroup>
             )}
             <optgroup label="QBite – SVCE Smart Cafe (Primary)">
@@ -321,7 +343,7 @@ export function MissionModeView({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium disabled:opacity-50"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>Trigger Live Student Order Demo</span>
+            <span>Trigger Student Order Demo</span>
           </button>
           <button
             type="button"
@@ -383,12 +405,31 @@ export function MissionModeView({
           <div className="rounded-xl border border-amber-500/40 bg-[#0B1220] p-10 text-center space-y-4">
             <FlaskConical className="w-8 h-8 text-amber-400 mx-auto" />
             <h2 className="text-lg font-semibold text-white">
-              Scenario {scenarioId} Is Not Yet Active in Cloud Firestore
+              {isDemoMode
+                ? `Scenario ${scenarioId} Is Not Yet Active in Demo Sandbox`
+                : `Scenario ${scenarioId} Unavailable in Cloud Firestore (LIVE MODE)`}
             </h2>
             <p className="text-xs text-slate-400 max-w-lg mx-auto">
-              {loadError || `No persisted record was found for ${scenarioId}. Inject this walkthrough scenario or trigger a live simulated student order failure to begin.`}
+              {loadError ||
+                (isDemoMode
+                  ? `No simulated record found for ${scenarioId}. Inject this walkthrough scenario or trigger the Student Order Demo to begin.`
+                  : `LIVE MODE could not reach Cloud Firestore for ${scenarioId}. Switch to Offline DEMO MODE to run the complete showcase without external credentials.`)}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2.5 text-xs pt-1">
+              {!isDemoMode && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setMode('DEMO');
+                    onToast('info', 'Switched to Offline DEMO MODE', 'Loading local QBite 9-service simulation sandbox.');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium disabled:opacity-50"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Switch to DEMO MODE (Offline)</span>
+                </button>
+              )}
               <button
                 type="button"
                 disabled={busy}
@@ -405,7 +446,7 @@ export function MissionModeView({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium disabled:opacity-50"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>Trigger Live Student Order Demo</span>
+                <span>Trigger Student Order Demo</span>
               </button>
               <button
                 type="button"
@@ -547,6 +588,35 @@ export function MissionModeView({
                     </span>
                   </div>
                 </div>
+                {orderFlowSteps.length > 0 && bundle.incident.id === 'INC-QB001' && (
+                  <div className="rounded-lg border border-amber-500/30 bg-[#070B14] p-4 space-y-2.5 text-xs">
+                    <div className="font-mono text-[11px] text-amber-300 font-semibold">
+                      SIMULATED STUDENT ORDER JOURNEY TRACE (LOCAL DEMO ENGINE)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                      {orderFlowSteps.map((st, idx) => (
+                        <div
+                          key={st.step}
+                          className={`rounded border p-2.5 space-y-1 ${
+                            st.status === 'FAILED'
+                              ? 'border-rose-500/40 bg-rose-500/10'
+                              : 'border-emerald-500/30 bg-emerald-500/5'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between font-mono text-[10px]">
+                            <span className="text-slate-400">STEP {idx + 1}</span>
+                            <span className={st.status === 'FAILED' ? 'text-rose-400 font-semibold' : 'text-emerald-400'}>
+                              {st.httpCode || st.status}
+                            </span>
+                          </div>
+                          <div className="font-semibold text-white">{st.step}</div>
+                          <div className="font-mono text-[10px] text-cyan-300">{st.service}</div>
+                          <div className="text-[11px] text-slate-300">{st.detail}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </>
             )}
 
@@ -889,9 +959,9 @@ export function MissionModeView({
                     }`}
                   />
                   <span>
-                    {enterprise?.realQBiteConnected
+                    {enterprise?.realQBiteConnected && !isDemoMode
                       ? 'QBite read-only telemetry and authenticated event ingestion are active. NEXUS operations persist in Cloud Firestore without mutating QBite production data.'
-                      : 'QBite live integration is currently in sandbox mode. Virtual services and recovery executions operate safely without mutating QBite production data.'}
+                      : 'QBite live integration is currently in offline Demo Sandbox mode. Virtual services and recovery executions operate locally without external Firestore or QBite production writes.'}
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">

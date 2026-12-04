@@ -46,6 +46,7 @@ import type {
 import {
   computeDemoPlanHash,
   FALSE_POSITIVE_SCENARIO,
+  NEXUS_LEGACY_BENCHMARK_SCENARIOS,
   QBITE_NINE_SERVICES,
   QBITE_PERSONAS_LIST,
   QBITE_SEVEN_SCENARIO_TEMPLATES,
@@ -520,6 +521,20 @@ export function buildDemoEnterpriseSnapshot(state: DemoSimulationState): Enterpr
     },
   ];
 
+  const legacyScenarios: DemoScenario[] = NEXUS_LEGACY_BENCHMARK_SCENARIOS.map((sc) => {
+    const matched = state.incidents.find((i) => i.id === sc.incidentId);
+    const injectionStatus: DemoScenario['injectionStatus'] =
+      !matched || matched.status === 'RESOLVED' || matched.status === 'CLOSED'
+        ? matched?.resolvedAt
+          ? 'RECOVERED'
+          : 'IDLE'
+        : 'INJECTED';
+    return {
+      ...sc,
+      injectionStatus,
+    };
+  });
+
   const eventStream: SimulationStreamEvent[] = services.slice(0, 8).map((svc, idx) => ({
     id: `QB-SIM-${idx + 1}`,
     timestamp: state.lastTickAt,
@@ -552,9 +567,9 @@ export function buildDemoEnterpriseSnapshot(state: DemoSimulationState): Enterpr
     workflows,
     services,
     topology: QBITE_TOPOLOGY_EDGES,
-    scenarios: scenarioDefs,
+    scenarios: [...scenarioDefs, ...legacyScenarios],
     qbiteScenarios: scenarioDefs,
-    legacyScenarios: [],
+    legacyScenarios,
     eventStream,
   };
 }
@@ -582,7 +597,7 @@ export function recommendDemoRunbook(params: {
   }
 
   const text = `${incident.id} ${incident.title} ${incident.description} ${logs.map((l) => l.rawContent).join(' ')}`.toLowerCase();
-  const isFalsePositive = incident.id === 'INC-QB006' || /false[- ]positive|canary.*200/.test(text);
+  const isFalsePositive = incident.id === 'INC-QB006' || incident.id === 'INC-1005' || /false[- ]positive|canary.*200/.test(text);
 
   const scoredList = runbooks
     .map((rb) => {
@@ -611,17 +626,20 @@ export function recommendDemoRunbook(params: {
       } else if (rb.id === 'RB-009' && (/notification|dlq|order_ready/.test(text) || incident.id === 'INC-QB005')) {
         score += 50;
         reasons.push('drains notification DLQ');
-      } else if (rb.id === 'RB-002' && (/background-worker|order_status_stall|status.*lag|cpu/.test(text) || incident.id === 'INC-QB007')) {
+      } else if (rb.id === 'RB-003' && (/connection pool|orders-db|pool exhausted/.test(text) || incident.id === 'INC-1003')) {
+        score += 50;
+        reasons.push('recovers exhausted database connection pool');
+      } else if (rb.id === 'RB-002' && (/background-worker|billing-worker|order_status_stall|status.*lag|cpu/.test(text) || incident.id === 'INC-QB007' || incident.id === 'INC-1002')) {
         score += 48;
         reasons.push('mitigates worker queue stall & CPU load');
       } else if (rb.id === 'RB-010' && (/latency|3890|3620|cache miss/.test(text) || incident.id === 'INC-QB003')) {
         score += 48;
         reasons.push('mitigates API & menu latency spike');
-      } else if (rb.id === 'RB-001' && (/client.*runtime|typeerror|hydration|503/.test(text) || incident.id === 'INC-QB008')) {
+      } else if (rb.id === 'RB-001' && (/client.*runtime|typeerror|hydration|503|checkout-web/.test(text) || incident.id === 'INC-QB008' || incident.id === 'INC-1001')) {
         score += 48;
         reasons.push('recovers client/application runtime exceptions');
-      } else if (rb.id === 'RB-004' && (/auth|tls|504/.test(text))) {
-        score += 44;
+      } else if (rb.id === 'RB-004' && (/auth|tls|504|settlement-gw/.test(text) || incident.id === 'INC-1004')) {
+        score += 46;
         reasons.push('restores auth / upstream gateway connectivity');
       }
 
@@ -805,7 +823,7 @@ export function runDemoInvestigation(params: {
   if (logs.length === 0) missingInfo.push('No explicit operator log file uploaded; relying on synthetic simulation telemetry.');
   missingInfo.push('External production Firebase / live Gemini API telemetry unavailable (Demo Mode sandbox).');
 
-  const isFalsePositive = incident.id === 'INC-QB006';
+  const isFalsePositive = incident.id === 'INC-QB006' || incident.id === 'INC-1005';
   const primaryTitle = isFalsePositive
     ? 'Transient Canary Probe Blip (No Active Service Failure)'
     : rec.selectedRunbook
@@ -898,15 +916,15 @@ export function runDemoInvestigation(params: {
         ],
     implicatedComponents: primaryHyp.affectedComponents,
     componentProofStatus: {
-      User: targetSvc?.id === 'student-portal' ? 'VERIFIED_IMPACTED' : 'SUSPECTED_UNVERIFIED',
-      Application: ['student-portal', 'kitchen-portal', 'admin-portal', 'background-worker'].includes(incident.affectedService)
+      User: targetSvc?.id === 'student-portal' || incident.affectedService === 'checkout-web' ? 'VERIFIED_IMPACTED' : 'SUSPECTED_UNVERIFIED',
+      Application: ['student-portal', 'kitchen-portal', 'admin-portal', 'background-worker', 'checkout-web', 'billing-worker-02'].includes(incident.affectedService)
         ? 'VERIFIED_IMPACTED'
         : 'SUSPECTED_UNVERIFIED',
-      API: ['order-api', 'menu-api', 'auth-service', 'notification-service'].includes(incident.affectedService)
+      API: ['order-api', 'menu-api', 'auth-service', 'notification-service', 'payment-gateway-egress'].includes(incident.affectedService)
         ? 'VERIFIED_IMPACTED'
         : 'SUSPECTED_UNVERIFIED',
-      Database: incident.affectedService === 'firebase-database' ? 'VERIFIED_IMPACTED' : 'NO_EVIDENCE',
-      Infrastructure: targetSvc && targetSvc.metrics.cpuPercent >= 80 ? 'VERIFIED_IMPACTED' : 'NO_EVIDENCE',
+      Database: ['firebase-database', 'orders-db'].includes(incident.affectedService) ? 'VERIFIED_IMPACTED' : 'NO_EVIDENCE',
+      Infrastructure: (targetSvc && targetSvc.metrics.cpuPercent >= 80) || (incident.syntheticTelemetry?.cpuPercent ?? 0) >= 85 ? 'VERIFIED_IMPACTED' : 'NO_EVIDENCE',
     },
     symptomCauseLinks,
     businessImpact: rec.selectedRunbook?.expectedResults || incident.description,

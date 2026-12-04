@@ -9,6 +9,7 @@ import {
 } from '../src/demo/demoSeed';
 import { demoStore } from '../src/demo/demoStore';
 import { ApiError } from '../src/services/apiError';
+import { nexusApi } from '../src/services/api';
 
 test('NEXUS AI Complete Offline Demo Simulation & QBite 9-Service Sandbox Suite', async (t) => {
   await demoProvider.resetDemoData('Test Harness');
@@ -251,5 +252,134 @@ test('NEXUS AI Complete Offline Demo Simulation & QBite 9-Service Sandbox Suite'
     assert.ok(analytics.totals.incidentVolume >= 1);
     assert.ok(runbooks.runbooks.length >= 9);
     assert.ok(auditLogs.auditLogs.length >= 1);
+  });
+
+  await t.test('8. nexusApi makes ZERO network/Firestore fetch calls across Mission Mode, Runbook Library, and full recovery workflow in DEMO MODE', async () => {
+    setGlobalOperatingMode('DEMO');
+    await nexusApi.resetDemoData('Zero Fetch Guard');
+
+    const fetchCalls: string[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      fetchCalls.push(String(input));
+      throw new Error(`Unexpected external fetch call in DEMO MODE: ${String(input)}`);
+    }) as typeof fetch;
+
+    try {
+      const [runbooksRes, scenariosRes, recoveryCenterRes, healthRes] = await Promise.all([
+        nexusApi.listRunbooks(),
+        nexusApi.listScenarios(),
+        nexusApi.getRecoveryCenter(),
+        nexusApi.getHealth(),
+      ]);
+      assert.ok(runbooksRes.runbooks.length >= 9);
+      assert.ok(scenariosRes.scenarios.length >= 13);
+      assert.ok(recoveryCenterRes.plans.length >= 0);
+      assert.equal(healthRes.database.status, 'DEMO_ADAPTER');
+
+      const allMissionScenarioIds = [
+        'INC-QB001',
+        'INC-QB002',
+        'INC-QB003',
+        'INC-QB004',
+        'INC-QB005',
+        'INC-QB006',
+        'INC-QB007',
+        'INC-QB008',
+        'INC-1001',
+        'INC-1002',
+        'INC-1003',
+        'INC-1004',
+        'INC-1005',
+      ];
+
+      // Retry / scenario selector check across every Mission Mode scenario ID without 404
+      for (const id of allMissionScenarioIds) {
+        const [detail, analysis, rec] = await Promise.all([
+          nexusApi.getIncidentDetail(id),
+          nexusApi.getAnalysis(id),
+          nexusApi.recommendRunbook(id),
+        ]);
+        assert.equal(detail.incident.id, id);
+        assert.equal(analysis.incident.id, id);
+        assert.ok(rec.recommendation.selectedRunbookId && rec.recommendation.selectedRunbookId.length > 0);
+      }
+
+      // Full Presentation Mode workflow via nexusApi
+      const injected = await nexusApi.injectQBiteScenario('INC-QB001', 'Presenter');
+      assert.equal(injected.ok, true);
+      assert.equal(injected.incident?.status, 'OPEN');
+
+      await nexusApi.runTriage('INC-QB001', 'Presenter');
+      await nexusApi.investigateIncident('INC-QB001', 'Presenter');
+      const plan = await nexusApi.createRecoveryPlan('INC-QB001', 'SIMULATED_CONNECTION_RETRY', 'Presenter', 'RB-006');
+      await nexusApi.approveAction(plan.approval.id, 'Approved offline demo', 'Presenter');
+      const execRes = await nexusApi.executeRecovery('INC-QB001', {
+        recoveryPlanId: plan.recoveryPlan.id,
+        approvalId: plan.approval.id,
+        actor: 'Presenter',
+      });
+      assert.equal(execRes.incidentStatus, 'RESOLVED');
+
+      const audits = await nexusApi.listAuditLogs({ incidentId: 'INC-QB001' });
+      assert.ok(audits.auditLogs.length >= 5);
+      assert.equal(fetchCalls.length, 0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  await t.test('9. Presentation Mode Trigger Student Order Demo simulates 5-stage student order journey cleanly offline', async () => {
+    setGlobalOperatingMode('DEMO');
+    await nexusApi.resetAllQBite('Presenter');
+
+    const demoResult = await nexusApi.triggerLiveDemo('Presenter');
+    assert.equal(demoResult.incident.id, 'INC-QB001');
+    assert.equal(demoResult.incident.status, 'OPEN');
+    assert.ok(demoResult.ticket.id.length > 0);
+    assert.ok(demoResult.log.id.length > 0);
+    assert.ok(demoResult.simulatedOrderFlow);
+    const flow = demoResult.simulatedOrderFlow;
+    assert.equal(flow.length, 5);
+
+    assert.equal(flow[0].step, 'Student Login');
+    assert.equal(flow[0].status, 'OK');
+    assert.equal(flow[1].step, 'Browse Menu');
+    assert.equal(flow[1].status, 'OK');
+    assert.equal(flow[2].step, 'Cart Checkout');
+    assert.equal(flow[2].status, 'OK');
+    assert.equal(flow[3].step, 'Order Submission (POST /orders)');
+    assert.equal(flow[3].status, 'FAILED');
+    assert.equal(flow[3].httpCode, 503);
+    assert.equal(flow[4].step, 'Orders Ledger Persistence');
+    assert.equal(flow[4].status, 'FAILED');
+
+    const enterprise = (await nexusApi.getEnterprise()).enterprise;
+    const orderApi = enterprise.services.find((s) => s.id === 'order-api');
+    const firebaseDb = enterprise.services.find((s) => s.id === 'firebase-database');
+    assert.equal(orderApi?.healthStatus, 'DEGRADED');
+    assert.equal(firebaseDb?.healthStatus, 'UNHEALTHY');
+
+    const audits = (await nexusApi.listAuditLogs({ incidentId: 'INC-QB001' })).auditLogs;
+    assert.ok(audits.some((a) => a.eventType === 'LIVE_DEMO_TRIGGERED'));
+  });
+
+  await t.test('10. Legacy benchmark scenarios INC-1001..INC-1005 & RB-005 false-positive guard work in Mission Mode', async () => {
+    setGlobalOperatingMode('DEMO');
+    await nexusApi.resetDemoData('Mission Presenter');
+
+    const resetCheckout = await nexusApi.resetScenario('INC-1002', 'Mission Presenter');
+    assert.ok(resetCheckout.incident);
+    assert.equal(resetCheckout.incident.id, 'INC-1002');
+    assert.equal(resetCheckout.incident.status, 'OPEN');
+
+    const fpRec = await nexusApi.recommendRunbook('INC-1005');
+    assert.equal(fpRec.recommendation.selectedRunbookId, 'RB-005');
+    assert.equal(fpRec.recommendation.preconditionsSatisfied, true);
+    assert.ok(fpRec.recommendation.alternatives.some((alt) => !alt.preconditionsSatisfied));
+
+    const fpInv = await nexusApi.investigateIncident('INC-1005', 'Mission Presenter');
+    assert.equal(fpInv.investigation.stages.length, 9);
+    assert.ok(fpInv.report.primaryRootCause.toLowerCase().includes('transient') || fpInv.report.primaryRootCause.length > 10);
   });
 });

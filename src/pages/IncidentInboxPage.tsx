@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi } from '../services/api';
 import type { NavTab } from '../types/nav';
 import type {
@@ -143,6 +144,7 @@ const ALERT_PRESETS: {
 ];
 
 export function IncidentInboxPage({ operatorName, onNavigate, onToast, onDataChanged }: IncidentInboxPageProps) {
+  const { isDemoMode } = useOperatingMode();
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [tickets, setTickets] = useState<ITTicket[]>([]);
   const [loading, setLoading] = useState(true);
@@ -187,7 +189,7 @@ export function IncidentInboxPage({ operatorName, onNavigate, onToast, onDataCha
     } finally {
       setLoading(false);
     }
-  }, [onToast]);
+  }, [isDemoMode, onToast]);
 
   useEffect(() => {
     void loadInbox();

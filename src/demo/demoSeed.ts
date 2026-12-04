@@ -659,6 +659,189 @@ export const FALSE_POSITIVE_SCENARIO: DemoScenario = {
   verificationCriteria: 'order-api confirmed HEALTHY (HTTP 200 OK) with zero service restart.',
 };
 
+export const NEXUS_LEGACY_BENCHMARK_SCENARIOS: DemoScenario[] = [
+  {
+    code: 'SCENARIO A',
+    name: 'Checkout Outage',
+    incidentId: 'INC-1001',
+    enterpriseGroup: 'NEXUS_LEGACY',
+    severity: 'CRITICAL',
+    service: 'checkout-web',
+    businessImpact: 'Customers cannot complete purchases on the NEXUS MART storefront.',
+    affectedWorkflows: ['Legacy E-Commerce Storefront Checkout'],
+    technicalDescription:
+      'Simulated e-commerce checkout application returning HTTP 503 with /healthz failures and request timeouts.',
+    syntheticLogs: [
+      '2026-12-03T10:30:01Z ERROR Checkout service unavailable',
+      '2026-12-03T10:30:03Z ERROR Health check returned HTTP 503',
+      '2026-12-03T10:30:05Z ERROR Request timeout',
+      '2026-12-03T10:30:08Z WARN Application response delayed',
+      '2026-12-03T10:30:12Z ERROR Checkout endpoint failed',
+    ],
+    syntheticTelemetry: {
+      healthStatus: 'UNHEALTHY',
+      httpCode: 503,
+      cpuPercent: 92,
+      memoryPercent: 78,
+      responseTimeMs: 2850,
+      errorRatePercent: 34.0,
+      latencyStatus: 'elevated',
+      note: 'Synthetic scenario telemetry (Demo Sandbox)',
+    },
+    expectedTelemetryChanges: ['checkout-web HTTP 503 UNHEALTHY'],
+    expectedInvestigationGoals: [
+      'Identify repeated HTTP 503 responses and failed health checks',
+      'Identify request timeouts and application response delays',
+    ],
+    permittedRecoveryActions: ['SIMULATED_RESTART', 'SIMULATED_HEALTH_CHECK'],
+    verificationCriteria: 'Simulated HTTP 200 OK and HEALTHY status on checkout-web /healthz endpoint.',
+  },
+  {
+    code: 'SCENARIO B',
+    name: 'High CPU Saturation',
+    incidentId: 'INC-1002',
+    enterpriseGroup: 'NEXUS_LEGACY',
+    severity: 'HIGH',
+    service: 'billing-worker-02',
+    businessImpact: 'Billing processing and invoice queue reconciliation become delayed.',
+    affectedWorkflows: ['Legacy Billing Batch Processing'],
+    technicalDescription:
+      'Simulated billing worker sustaining CPU utilization at 96% (>95%) with elevated response latency and normal 62% memory.',
+    syntheticLogs: [
+      '2026-12-03T11:00:01Z WARN CPU utilization reached 96%',
+      '2026-12-03T11:00:05Z WARN CPU remains above 95%',
+      '2026-12-03T11:00:10Z ERROR Billing job processing delayed',
+      '2026-12-03T11:00:15Z WARN Response latency increased',
+      '2026-12-03T11:00:20Z INFO Memory utilization is 62%',
+    ],
+    syntheticTelemetry: {
+      healthStatus: 'DEGRADED',
+      httpCode: 200,
+      cpuPercent: 96,
+      memoryPercent: 62,
+      responseTimeMs: 1940,
+      errorRatePercent: 8.5,
+      latencyStatus: 'elevated',
+      note: 'Synthetic scenario telemetry (Demo Sandbox)',
+    },
+    expectedTelemetryChanges: ['billing-worker-02 CPU 96% DEGRADED'],
+    expectedInvestigationGoals: [
+      'Confirm sustained high CPU (96% / >95%) as an observed fact while memory remains 62%',
+      'Recommend workload throttling without inventing process names',
+    ],
+    permittedRecoveryActions: ['SIMULATED_WORKLOAD_THROTTLE', 'SIMULATED_HEALTH_CHECK', 'SIMULATED_RESTART'],
+    verificationCriteria: 'Simulated CPU drops below 70% into healthy range and billing processing latency normalizes.',
+  },
+  {
+    code: 'SCENARIO C',
+    name: 'Database Pool Exhaustion',
+    incidentId: 'INC-1003',
+    enterpriseGroup: 'NEXUS_LEGACY',
+    severity: 'CRITICAL',
+    service: 'orders-db',
+    businessImpact: 'Customer orders cannot be processed reliably across NEXUS MART.',
+    affectedWorkflows: ['Legacy Order Persistence'],
+    technicalDescription:
+      'Simulated order management database connection pool exhausted at maximum connection limit with retry failures.',
+    syntheticLogs: [
+      '2026-12-03T12:00:01Z ERROR Database connection timeout',
+      '2026-12-03T12:00:05Z ERROR Connection pool exhausted',
+      '2026-12-03T12:00:10Z ERROR Maximum connection limit reached',
+      '2026-12-03T12:00:15Z WARN Order queries delayed',
+      '2026-12-03T12:00:20Z ERROR Database connection retry limit exceeded',
+    ],
+    syntheticTelemetry: {
+      healthStatus: 'DEGRADED',
+      httpCode: 503,
+      cpuPercent: 64,
+      memoryPercent: 74,
+      responseTimeMs: 3120,
+      errorRatePercent: 28.4,
+      latencyStatus: 'elevated',
+      poolState: 'EXHAUSTED (100/100 leases)',
+      note: 'Synthetic scenario telemetry (Demo Sandbox)',
+    },
+    expectedTelemetryChanges: ['orders-db pool EXHAUSTED (100/100)'],
+    expectedInvestigationGoals: [
+      'Identify connection pool exhaustion and maximum connection limit errors',
+      'Identify missing active connection list telemetry',
+    ],
+    permittedRecoveryActions: ['SIMULATED_CONNECTION_RETRY', 'SIMULATED_HEALTH_CHECK'],
+    verificationCriteria: 'Simulated connection pool leases released and orders-db availability restored.',
+  },
+  {
+    code: 'SCENARIO D',
+    name: 'Payment Network Timeout',
+    incidentId: 'INC-1004',
+    enterpriseGroup: 'NEXUS_LEGACY',
+    severity: 'MEDIUM',
+    service: 'payment-gateway-egress',
+    businessImpact: 'Customer payment authorization requests are delayed or fail.',
+    affectedWorkflows: ['Legacy Payment Settlement'],
+    technicalDescription:
+      'Simulated outbound payment gateway connection experiencing repeated TLS handshake timeouts with settlement-gw.internal.',
+    syntheticLogs: [
+      '2026-12-03T13:00:01Z ERROR Connection timeout waiting for TLS handshake with settlement-gw.internal',
+      '2026-12-03T13:00:05Z ERROR Connection timeout waiting for TLS handshake with settlement-gw.internal',
+      '2026-12-03T13:00:10Z WARN Payment request delayed',
+      '2026-12-03T13:00:15Z ERROR Upstream connection attempt failed',
+    ],
+    syntheticTelemetry: {
+      healthStatus: 'DEGRADED',
+      httpCode: 504,
+      cpuPercent: 31,
+      memoryPercent: 44,
+      responseTimeMs: 2680,
+      errorRatePercent: 18.2,
+      latencyStatus: 'elevated (TLS timeout)',
+      paymentConnectivity: 'DEGRADED (TLS handshake timeout)',
+      note: 'Synthetic scenario telemetry (Demo Sandbox)',
+    },
+    expectedTelemetryChanges: ['payment-gateway-egress TLS handshake timeout HTTP 504'],
+    expectedInvestigationGoals: [
+      'Identify repeated TLS handshake timeouts with settlement-gw.internal',
+      'Flag missing DNS timing and packet-loss telemetry',
+    ],
+    permittedRecoveryActions: ['SIMULATED_CONNECTION_RETRY', 'SIMULATED_HEALTH_CHECK'],
+    verificationCriteria: 'Simulated TLS handshake and upstream payment gateway connection succeed.',
+  },
+  {
+    code: 'SCENARIO E',
+    name: 'False-Positive Monitoring Alert',
+    incidentId: 'INC-1005',
+    enterpriseGroup: 'NEXUS_LEGACY',
+    severity: 'LOW',
+    service: 'canary-monitor',
+    businessImpact: 'A temporary monitoring blip may unnecessarily consume engineering time or trigger disruptive restarts.',
+    affectedWorkflows: ['Legacy Canary Probe Health'],
+    technicalDescription:
+      'Simulated canary health check reported a single transient timeout followed immediately by healthy HTTP 200 responses.',
+    syntheticLogs: [
+      '2026-12-03T14:00:01Z WARN Canary probe returned temporary timeout',
+      '2026-12-03T14:00:03Z INFO Retry health check returned HTTP 200',
+      '2026-12-03T14:00:05Z INFO Application health check successful',
+      '2026-12-03T14:00:10Z INFO No additional application errors observed',
+    ],
+    syntheticTelemetry: {
+      healthStatus: 'HEALTHY',
+      httpCode: 200,
+      cpuPercent: 28,
+      memoryPercent: 46,
+      responseTimeMs: 18,
+      errorRatePercent: 0.0,
+      latencyStatus: 'nominal (18ms)',
+      note: 'Synthetic scenario telemetry (Demo Sandbox)',
+    },
+    expectedTelemetryChanges: ['canary-monitor HEALTHY HTTP 200'],
+    expectedInvestigationGoals: [
+      'Conclude transient probe false positive rather than active outage',
+      'Recommend SIMULATED_MONITOR_ONLY without service restarts',
+    ],
+    permittedRecoveryActions: ['SIMULATED_MONITOR_ONLY', 'SIMULATED_AVAILABILITY_VERIFY'],
+    verificationCriteria: 'Service confirmed HEALTHY (HTTP 200) with zero unnecessary service restart.',
+  },
+];
+
 const SEEDED_TIMESTAMP = '2026-12-03T10:00:00.000Z';
 
 export const DEMO_RUNBOOKS: RunbookRecord[] = [
@@ -1127,6 +1310,76 @@ export function createInitialDemoState(): DemoSimulationState {
   const tpl2 = QBITE_SEVEN_SCENARIO_TEMPLATES.find((t) => t.incidentId === 'INC-QB002')!;
   const tpl4 = QBITE_SEVEN_SCENARIO_TEMPLATES.find((t) => t.incidentId === 'INC-QB004')!;
 
+  const tpl3 = QBITE_SEVEN_SCENARIO_TEMPLATES.find((t) => t.incidentId === 'INC-QB003')!;
+  const tpl5 = QBITE_SEVEN_SCENARIO_TEMPLATES.find((t) => t.incidentId === 'INC-QB005')!;
+  const tpl7 = QBITE_SEVEN_SCENARIO_TEMPLATES.find((t) => t.incidentId === 'INC-QB007')!;
+  const tpl8 = QBITE_SEVEN_SCENARIO_TEMPLATES.find((t) => t.incidentId === 'INC-QB008')!;
+
+  const resolvedBaselineTemplates: ScenarioInjectionTemplate[] = [tpl3, tpl5, tpl7, tpl8];
+
+  const resolvedQBiteIncidents: Incident[] = resolvedBaselineTemplates.map((tpl, idx) => ({
+    id: tpl.incidentId,
+    title: `${tpl.name} (${tpl.service})`,
+    description: `[QBite Simulation] ${tpl.technicalDescription} Business impact: ${tpl.businessImpact}`,
+    category: tpl.category,
+    severity: tpl.severity,
+    status: 'RESOLVED',
+    affectedApplication: 'QBite – SVCE Smart Cafe',
+    affectedService: tpl.service,
+    environment: 'qbite-demo-sandbox',
+    source: `${tpl.code} Synthetic Monitor`,
+    reporter: 'QBite Demo Telemetry Engine',
+    isDemo: true,
+    syntheticTelemetry: {
+      healthStatus: 'HEALTHY',
+      httpCode: 200,
+      cpuPercent: 28,
+      memoryPercent: 48,
+      responseTimeMs: 42,
+      errorRatePercent: 0.1,
+      requestCount: 1120,
+      latencyStatus: 'nominal after verification',
+      note: 'Simulated QBite baseline (ready for fault injection)',
+    },
+    acknowledgedAt: isoMinutesAgo(240 + idx * 25),
+    resolvedAt: isoMinutesAgo(225 + idx * 25),
+    createdAt: isoMinutesAgo(255 + idx * 25),
+    updatedAt: isoMinutesAgo(225 + idx * 25),
+  }));
+
+  const legacyBaselineIncidents: Incident[] = NEXUS_LEGACY_BENCHMARK_SCENARIOS.map((sc, idx) => ({
+    id: sc.incidentId,
+    title: `Legacy Benchmark: ${sc.name} (${sc.service})`,
+    description: `[NEXUS MART Benchmark] ${sc.technicalDescription} Business impact: ${sc.businessImpact}`,
+    category:
+      sc.incidentId === 'INC-1003'
+        ? 'DATABASE'
+        : sc.incidentId === 'INC-1004'
+          ? 'NETWORK'
+          : sc.incidentId === 'INC-1002'
+            ? 'SERVER'
+            : 'APPLICATION',
+    severity: sc.severity,
+    status: 'RESOLVED',
+    affectedApplication: 'NEXUS MART E-Commerce Platform',
+    affectedService: sc.service,
+    environment: 'demo-benchmark',
+    source: `${sc.code} Benchmark Archive`,
+    reporter: 'NEXUS Demo Telemetry',
+    isDemo: true,
+    syntheticTelemetry: {
+      ...sc.syntheticTelemetry,
+      healthStatus: 'HEALTHY',
+      httpCode: 200,
+      responseTimeMs: 38,
+      errorRatePercent: 0.1,
+    },
+    acknowledgedAt: isoMinutesAgo(420 + idx * 30),
+    resolvedAt: isoMinutesAgo(408 + idx * 30),
+    createdAt: isoMinutesAgo(430 + idx * 30),
+    updatedAt: isoMinutesAgo(408 + idx * 30),
+  }));
+
   const incidents: Incident[] = [
     {
       id: 'INC-QB001',
@@ -1237,25 +1490,8 @@ export function createInitialDemoState(): DemoSimulationState {
       createdAt: isoMinutesAgo(180),
       updatedAt: isoMinutesAgo(162),
     },
-    {
-      id: 'INC-1001',
-      title: 'Legacy Benchmark: Checkout storefront returning HTTP 503',
-      description: '[NEXUS MART Benchmark] Historical simulated checkout outage verifying RB-001 rolling restart verification.',
-      category: 'APPLICATION',
-      severity: 'CRITICAL',
-      status: 'RESOLVED',
-      affectedApplication: 'NEXUS MART E-Commerce Platform',
-      affectedService: 'student-portal',
-      environment: 'demo-benchmark',
-      source: 'Benchmark Archive',
-      reporter: 'NEXUS Demo Telemetry',
-      isDemo: true,
-      syntheticTelemetry: { healthStatus: 'HEALTHY', httpCode: 200, cpuPercent: 28, memoryPercent: 46, responseTimeMs: 42, errorRatePercent: 0.1 },
-      acknowledgedAt: isoMinutesAgo(420),
-      resolvedAt: isoMinutesAgo(408),
-      createdAt: isoMinutesAgo(430),
-      updatedAt: isoMinutesAgo(408),
-    },
+    ...resolvedQBiteIncidents,
+    ...legacyBaselineIncidents,
   ];
 
   const logs: DiagnosticLogRecord[] = [
@@ -1263,6 +1499,12 @@ export function createInitialDemoState(): DemoSimulationState {
     analyzeLogText('LOG-INC-QB002', 'INC-QB002', 'kitchen-portal-stream.log', tpl2.syntheticLogs.join('\n'), 'QBite Telemetry Simulator', isoMinutesAgo(29)),
     analyzeLogText('LOG-INC-QB004', 'INC-QB004', 'menu-sync-webhook.log', tpl4.syntheticLogs.join('\n'), 'QBite Telemetry Simulator', isoMinutesAgo(48)),
     analyzeLogText('LOG-INC-QB006', 'INC-QB006', 'canary-probe.log', FALSE_POSITIVE_SCENARIO.syntheticLogs.join('\n'), 'QBite Telemetry Simulator', isoMinutesAgo(180)),
+    ...resolvedBaselineTemplates.map((tpl, idx) =>
+      analyzeLogText(`LOG-${tpl.incidentId}`, tpl.incidentId, `${tpl.service}-sim.log`, tpl.syntheticLogs.join('\n'), 'QBite Telemetry Simulator', isoMinutesAgo(250 + idx * 25))
+    ),
+    ...NEXUS_LEGACY_BENCHMARK_SCENARIOS.map((sc, idx) =>
+      analyzeLogText(`LOG-${sc.incidentId}`, sc.incidentId, `${sc.service}-benchmark.log`, sc.syntheticLogs.join('\n'), 'NEXUS Benchmark Archive', isoMinutesAgo(430 + idx * 30))
+    ),
   ];
 
   const invQB4Ts = isoMinutesAgo(35);

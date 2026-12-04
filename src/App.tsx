@@ -341,7 +341,7 @@ export default function App() {
         .catch(() => setSearchResults([]));
     }, 180);
     return () => clearTimeout(timer);
-  }, [globalSearch]);
+  }, [globalSearch, isDemoMode]);
 
   const triggerTransitionFeedback = useCallback(() => {
     setRouteTransitioning(true);

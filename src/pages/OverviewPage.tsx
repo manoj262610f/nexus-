@@ -29,6 +29,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import type { NavNavigateOptions, NavTab } from '../types/nav';
 import type {
   AuditLogRecord,
@@ -81,6 +82,7 @@ export function OverviewPage({
   onNavigate,
   onLaunchMissionMode,
 }: OverviewPageProps) {
+  const { isDemoMode } = useOperatingMode();
   if (loading || !summary) {
     return (
       <div className="space-y-6 animate-pulse">
@@ -236,12 +238,14 @@ export function OverviewPage({
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-cyan-400">
             <span>{enterprise?.companyName || 'QBite – SVCE Smart Cafe'} COMMAND CENTER</span>
             <span aria-hidden="true">·</span>
-            <span className={isRealQBite ? 'text-emerald-300' : 'text-amber-300'}>
-              {isRealQBite
-                ? 'REAL QBITE CONNECTED (READ-ONLY TELEMETRY)'
-                : enterprise?.integrationMode === 'REAL_QBITE'
-                  ? 'REAL QBITE MODE (VERIFY CONNECTION)'
-                  : 'SIMULATION SANDBOX · FIRESTORE PERSISTENCE'}
+            <span className={isRealQBite && !isDemoMode ? 'text-emerald-300' : 'text-amber-300'}>
+              {isDemoMode
+                ? 'DEMO SANDBOX · LOCAL STORAGE'
+                : isRealQBite
+                  ? 'REAL QBITE CONNECTED (READ-ONLY TELEMETRY)'
+                  : enterprise?.integrationMode === 'REAL_QBITE'
+                    ? 'REAL QBITE MODE (VERIFY CONNECTION)'
+                    : 'SIMULATION SANDBOX · FIRESTORE PERSISTENCE'}
             </span>
             <span aria-hidden="true">·</span>
             <span className="text-slate-300">
@@ -252,9 +256,11 @@ export function OverviewPage({
             Detect. Understand. Decide. Recover. Verify.
           </h2>
           <p className="text-xs text-slate-400 max-w-3xl">
-            {isRealQBite
-              ? 'Autonomous incident intelligence for QBite – SVCE Smart Cafe across Student, Kitchen Staff, and Admin workflows. Live QBite telemetry and Cloud Firestore operational records are synchronized.'
-              : 'Autonomous incident intelligence for QBite – SVCE Smart Cafe across Student, Kitchen Staff, and Admin workflows. Incident records persist in Cloud Firestore while recovery executions remain safely sandboxed.'}
+            {isDemoMode
+              ? 'Autonomous incident intelligence for QBite – SVCE Smart Cafe running completely offline across Student, Kitchen Staff, and Admin workflows inside your local Demo Sandbox.'
+              : isRealQBite
+                ? 'Autonomous incident intelligence for QBite – SVCE Smart Cafe across Student, Kitchen Staff, and Admin workflows. Live QBite telemetry and Cloud Firestore operational records are synchronized.'
+                : 'Autonomous incident intelligence for QBite – SVCE Smart Cafe across Student, Kitchen Staff, and Admin workflows. Incident records persist in Cloud Firestore while recovery executions remain safely sandboxed.'}
           </p>
         </div>
 
@@ -493,7 +499,7 @@ export function OverviewPage({
           <div className="divide-y divide-slate-800/80">
             {summary.recentIncidents.length === 0 ? (
               <div className="py-8 text-center space-y-2 text-xs text-slate-400">
-                <p>No active incidents in Firestore yet.</p>
+                <p>{isDemoMode ? 'No active incidents in Demo Store yet.' : 'No active incidents in Firestore yet.'}</p>
                 <div className="flex items-center justify-center gap-2">
                   <button
                     type="button"

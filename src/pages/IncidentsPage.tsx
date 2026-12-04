@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ConfirmModal } from '../components/ConfirmModal';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi } from '../services/api';
 import type {
   Incident,
@@ -99,6 +100,7 @@ export function IncidentsPage({
   onToast,
   onDataChanged,
 }: IncidentsPageProps) {
+  const { isDemoMode } = useOperatingMode();
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -204,7 +206,7 @@ export function IncidentsPage({
 
   useEffect(() => {
     void loadIncidents();
-  }, [search, severityFilter, categoryFilter, statusFilter, serviceFilter, sortBy, sortDir]);
+  }, [search, severityFilter, categoryFilter, statusFilter, serviceFilter, sortBy, sortDir, isDemoMode]);
 
   useEffect(() => {
     if (selectedIncidentId) {
@@ -212,7 +214,7 @@ export function IncidentsPage({
     } else {
       setBundle(null);
     }
-  }, [selectedIncidentId]);
+  }, [selectedIncidentId, isDemoMode]);
 
   const handleLogFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1045,7 +1047,11 @@ export function IncidentsPage({
       <ConfirmModal
         open={deleteConfirmOpen}
         title={`Delete Incident ${bundle?.incident.id || ''}?`}
-        description="This permanently deletes this incident and its linked notes, diagnostic logs, investigations, recovery plans, approvals, executions, triage records, and tickets from Cloud Firestore."
+        description={
+          isDemoMode
+            ? 'This removes this incident and its linked notes, logs, investigations, plans, approvals, executions, triage records, and tickets from your local Demo Sandbox.'
+            : 'This permanently deletes this incident and its linked notes, diagnostic logs, investigations, recovery plans, approvals, executions, triage records, and tickets from Cloud Firestore.'
+        }
         confirmLabel="Delete Incident"
         destructive
         busy={deleting}

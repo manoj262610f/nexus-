@@ -9,6 +9,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi } from '../services/api';
 import type { ScorecardMetrics } from '../types/nexus';
 
@@ -17,6 +18,7 @@ interface DemoScorecardPageProps {
 }
 
 export function DemoScorecardPage({ onToast }: DemoScorecardPageProps) {
+  const { isDemoMode } = useOperatingMode();
   const [scorecard, setScorecard] = useState<ScorecardMetrics | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -30,7 +32,7 @@ export function DemoScorecardPage({ onToast }: DemoScorecardPageProps) {
     } finally {
       setLoading(false);
     }
-  }, [onToast]);
+  }, [isDemoMode, onToast]);
 
   useEffect(() => {
     void loadScorecard();

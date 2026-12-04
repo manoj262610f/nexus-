@@ -1,6 +1,7 @@
 import { Lock, RotateCcw, Search } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { ToastMessage } from '../components/Toast';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi } from '../services/api';
 import type { AuditLogRecord, Incident } from '../types/nexus';
 import { formatTimestamp } from '../utils/format';
@@ -59,6 +60,7 @@ const ACTION_TYPES = [
 ];
 
 export function AuditLogsPage({ onToast }: AuditLogsPageProps) {
+  const { isDemoMode } = useOperatingMode();
   const [logs, setLogs] = useState<AuditLogRecord[]>([]);
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [loading, setLoading] = useState(true);
@@ -77,7 +79,7 @@ export function AuditLogsPage({ onToast }: AuditLogsPageProps) {
       .listIncidents()
       .then((res) => setIncidents(res.incidents))
       .catch(() => {});
-  }, []);
+  }, [isDemoMode]);
 
   const loadAudit = useCallback(async () => {
     setLoading(true);
@@ -97,7 +99,7 @@ export function AuditLogsPage({ onToast }: AuditLogsPageProps) {
     } finally {
       setLoading(false);
     }
-  }, [incidentFilter, severityFilter, serviceFilter, actionTypeFilter, resultFilter, fromDate, toDate, onToast]);
+  }, [incidentFilter, severityFilter, serviceFilter, actionTypeFilter, resultFilter, fromDate, toDate, isDemoMode, onToast]);
 
   useEffect(() => {
     void loadAudit();

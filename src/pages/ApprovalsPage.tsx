@@ -1,5 +1,6 @@
 import { Check, HelpCircle, ShieldAlert, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi } from '../services/api';
 import type { ApprovalRecord, ApprovalStatus, IncidentSeverity, RecoveryPlan } from '../types/nexus';
 import type { NavTab } from '../types/nav';
@@ -24,6 +25,7 @@ type EnrichedApproval = ApprovalRecord & {
 };
 
 export function ApprovalsPage({ operatorName, onNavigate, onToast, onDataChanged }: ApprovalsPageProps) {
+  const { isDemoMode } = useOperatingMode();
   const [approvals, setApprovals] = useState<EnrichedApproval[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<'ALL' | ApprovalStatus>('ALL');
@@ -45,7 +47,7 @@ export function ApprovalsPage({ operatorName, onNavigate, onToast, onDataChanged
 
   useEffect(() => {
     void loadApprovals();
-  }, []);
+  }, [isDemoMode]);
 
   const handleDecision = async (
     approval: EnrichedApproval,

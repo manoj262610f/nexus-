@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { ConfirmModal } from '../components/ConfirmModal';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi } from '../services/api';
 import type { NavTab } from '../types/nav';
 import type {
@@ -48,6 +49,7 @@ export function RunbookLibraryPage({
   onNavigate,
   onToast,
 }: RunbookLibraryPageProps) {
+  const { isDemoMode } = useOperatingMode();
   const [runbooks, setRunbooks] = useState<RunbookRecord[]>([]);
   const [selectedId, setSelectedId] = useState<string>('RB-001');
   const [loading, setLoading] = useState(true);
@@ -88,7 +90,7 @@ export function RunbookLibraryPage({
     } finally {
       setLoading(false);
     }
-  }, [onToast]);
+  }, [isDemoMode, onToast]);
 
   useEffect(() => {
     void loadRunbooks();
@@ -560,7 +562,11 @@ export function RunbookLibraryPage({
       <ConfirmModal
         open={deleteConfirmOpen}
         title={`Delete Runbook ${selected?.id || ''}?`}
-        description="This permanently removes this recovery runbook from Cloud Firestore and logs an audit entry."
+        description={
+          isDemoMode
+            ? 'This removes this recovery runbook from your local Demo Sandbox and logs an audit entry.'
+            : 'This permanently removes this recovery runbook from Cloud Firestore and logs an audit entry.'
+        }
         confirmLabel="Delete Runbook"
         destructive
         busy={deleting}

@@ -239,6 +239,22 @@ export interface SimulatedFaultResult {
   message: string;
 }
 
+export interface SimulatedOrderFlowStep {
+  step: string;
+  service: string;
+  status: 'OK' | 'FAILED';
+  detail: string;
+  httpCode?: number;
+  latencyMs?: number;
+}
+
+export interface LiveDemoTriggerResult {
+  incident: Incident;
+  log: DiagnosticLogRecord;
+  ticket: ITTicket;
+  simulatedOrderFlow?: SimulatedOrderFlowStep[];
+}
+
 export interface InvestigationReport {
   incidentId: string;
   incidentSummary: string;

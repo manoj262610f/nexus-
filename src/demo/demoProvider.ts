@@ -19,6 +19,7 @@ import type {
   IncidentStatus,
   IntegrationStatusReport,
   InvestigateIncidentData,
+  LiveDemoTriggerResult,
   QBiteIntegrationMode,
   RecoveryActionType,
   RecoveryPlan,
@@ -27,6 +28,7 @@ import type {
   ScorecardMetrics,
   SimulatedFaultResult,
   SimulatedFaultType,
+  SimulatedOrderFlowStep,
   SimulationEnvironmentMode,
   SyntheticTelemetrySnapshot,
   TicketPriority,
@@ -1365,13 +1367,107 @@ export const demoProvider = {
     return { ticket };
   },
 
-  triggerLiveDemo: async (actor: string) => {
+  triggerLiveDemo: async (actor: string): Promise<LiveDemoTriggerResult> => {
+    const now = new Date().toISOString();
+    const simulatedOrderFlow: SimulatedOrderFlowStep[] = [
+      {
+        step: 'Student Login',
+        service: 'auth-service',
+        status: 'OK',
+        httpCode: 200,
+        latencyMs: 26,
+        detail: 'Campus SSO session issued locally for student account S-2041 (zero live auth calls).',
+      },
+      {
+        step: 'Browse Menu',
+        service: 'menu-api',
+        status: 'OK',
+        httpCode: 200,
+        latencyMs: 34,
+        detail: 'Loaded SVCE Smart Cafe menu catalog v418 (18 items available).',
+      },
+      {
+        step: 'Cart Checkout',
+        service: 'student-portal',
+        status: 'OK',
+        httpCode: 200,
+        latencyMs: 52,
+        detail: 'Built checkout payload: 2x Paneer Wrap, 1x Filter Coffee (₹195 total).',
+      },
+      {
+        step: 'Order Submission (POST /orders)',
+        service: 'order-api',
+        status: 'FAILED',
+        httpCode: 503,
+        latencyMs: 2850,
+        detail: 'Order transaction rolled back after upstream datastore write timeout.',
+      },
+      {
+        step: 'Orders Ledger Persistence',
+        service: 'firebase-database',
+        status: 'FAILED',
+        httpCode: 503,
+        latencyMs: 3420,
+        detail: 'Simulated WRITE_LOCK_TIMEOUT on orders ledger (48 pending writes blocked).',
+      },
+    ];
+
     const res = demoStore.injectScenario({ scenarioKeyOrIncidentId: 'ORDER_WRITE_FAILURE', actor });
     const s = demoStore.getState();
+
+    // Ensure peer cascading degradation is visible on order-api as well as firebase-database
+    s.serviceOverrides['order-api'] = {
+      healthStatus: 'DEGRADED',
+      httpCode: 503,
+      cpuPercent: 66,
+      memoryPercent: 61,
+      responseTimeMs: 2850,
+      errorRatePercent: 31.4,
+      failedRequests: 184,
+      dbWritesPerSec: 5,
+      note: 'Cascading POST /orders HTTP 503 rollback from firebase-database write lock contention.',
+      updatedAt: now,
+    };
+
+    // Enrich diagnostic logs with step-by-step simulated student order journey trace
+    const journeyTrace = [
+      `${now} INFO [auth-service] Student S-2041 authenticated cleanly (HTTP 200, 26ms)`,
+      `${now} INFO [menu-api] Served cafeteria catalog v418 to student-portal (HTTP 200, 34ms)`,
+      `${now} INFO [student-portal] Submitted cart checkout (2x Paneer Wrap, 1x Filter Coffee)`,
+    ].join('\n');
+
+    const log = s.logs.find((l) => l.incidentId === res.incident.id);
+    if (log) {
+      log.rawContent = `${journeyTrace}\n${log.rawContent}`;
+      const reanalyzed = analyzeDemoLogs(log.rawContent);
+      log.parsedEntries = reanalyzed.parsedEntries;
+      log.analysisSummary = reanalyzed.analysisSummary;
+      log.entryCount = reanalyzed.parsedEntries.length;
+      log.errorCount = reanalyzed.analysisSummary.errorCount + reanalyzed.analysisSummary.criticalCount;
+      log.warningCount = reanalyzed.analysisSummary.warningCount;
+    }
+
+    const ticket = s.tickets.find((t) => t.incidentId === res.incident.id)!;
+    s.auditLogs.unshift(
+      makeAuditLog({
+        incidentId: res.incident.id,
+        eventType: 'LIVE_DEMO_TRIGGERED',
+        actor,
+        description: `Simulated Student Order flow failed at POST /orders (HTTP 503) -> raised ${res.incident.id} and ticket ${ticket.id} locally.`,
+        metadata: {
+          simulatedOrderFlow,
+          ticketId: ticket.id,
+          affectedServices: ['student-portal', 'order-api', 'firebase-database'],
+        },
+      })
+    );
+    demoStore.save();
+
     return {
       incident: res.incident,
-      log: s.logs.find((l) => l.incidentId === res.incident.id)!,
-      ticket: s.tickets.find((t) => t.incidentId === res.incident.id)!,
+      log: log!,
+      ticket,
+      simulatedOrderFlow,
     };
   },
 
