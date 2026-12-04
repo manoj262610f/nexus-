@@ -24,12 +24,15 @@ interface CloudWatchlistDrawerProps {
 }
 
 const QBITE_SERVICE_IDS = [
-  'qbite-orders',
-  'qbite-kitchen-queue',
-  'qbite-menu-catalog',
-  'qbite-student-auth',
-  'qbite-notifications',
-  'qbite-admin-portal',
+  'student-portal',
+  'kitchen-portal',
+  'admin-portal',
+  'auth-service',
+  'order-api',
+  'menu-api',
+  'notification-service',
+  'firebase-database',
+  'background-worker',
 ];
 
 export function CloudWatchlistDrawer({

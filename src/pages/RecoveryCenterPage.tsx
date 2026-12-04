@@ -129,14 +129,19 @@ export function RecoveryCenterPage({
       setRunbookRec(null);
       return;
     }
+    let active = true;
     Promise.all([
       nexusApi.getAnalysis(targetIncidentId).catch(() => null),
       nexusApi.recommendRunbook(targetIncidentId).catch(() => null),
     ]).then(([analysisRes, recRes]) => {
+      if (!active) return;
       setLifecycleSummary(analysisRes?.lifecycleSummary ?? null);
       setRunbookRec(recRes?.recommendation ?? null);
     });
-  }, [targetIncidentId, plans.length, executions.length]);
+    return () => {
+      active = false;
+    };
+  }, [targetIncidentId, plans, approvals, executions]);
 
   const handleGeneratePlan = async (overrideAction?: RecoveryActionType) => {
     if (!targetIncidentId) return;

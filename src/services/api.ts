@@ -6,6 +6,7 @@ import type {
   CopilotResponse,
   DashboardSummary,
   DemoScenario,
+  DemoScenarioKey,
   DiagnosticLogRecord,
   EnterpriseSnapshot,
   ExecutionRecord,
@@ -109,6 +110,31 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
     throw new ApiError(errObj?.message || `Request failed (${res.status})`, res.status || 502, errObj?.code || 'API_ERROR');
   }
   return data as T;
+}
+
+async function requestText(url: string): Promise<string> {
+  if (getOperatingMode() === 'DEMO') {
+    throw new ApiError(
+      `External network/Firestore request (${url}) blocked while DEMO MODE is active.`,
+      403,
+      'DEMO_MODE_ISOLATED'
+    );
+  }
+  const headers: Record<string, string> = {};
+  if (auth.currentUser) {
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      if (idToken) headers.Authorization = `Bearer ${idToken}`;
+    } catch {
+      // Proceed without token if unavailable
+    }
+  }
+  const res = await fetch(url, { headers });
+  const text = await res.text();
+  if (!res.ok) {
+    throw new ApiError(`Request failed (${res.status})`, res.status || 502, 'API_ERROR');
+  }
+  return text;
 }
 
 function unwrapEnvelope<T>(payload: unknown): T {
@@ -795,10 +821,17 @@ export const liveNexusApi = {
     faultType: SimulatedFaultType;
     targetService: string;
     actor?: string;
+    scenarioKey?: DemoScenarioKey;
+    severity?: IncidentSeverity;
+    description?: string;
   }) =>
     requestJson<SimulatedFaultResult>('/api/v1/simulation/fault', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        faultType: payload.faultType,
+        targetService: payload.targetService,
+        actor: payload.actor,
+      }),
     }),
 
   getScorecard: () => requestJson<{ scorecard: ScorecardMetrics }>('/api/v1/scorecard'),
@@ -830,6 +863,15 @@ export const liveNexusApi = {
     if (to) qs.set('to', to);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return requestJson<AnalyticsResponse>(`/api/v1/analytics${suffix}`);
+  },
+
+  exportAnalyticsCsvContent: async (from?: string, to?: string): Promise<{ csv: string; filename: string }> => {
+    const qs = new URLSearchParams();
+    if (from) qs.set('from', from);
+    if (to) qs.set('to', to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const csv = await requestText(`/api/v1/analytics/export.csv${suffix}`);
+    return { csv, filename: 'qbite-nexus-incidents-report.csv' };
   },
 
   resetDemoData: (actor: string) =>
@@ -901,6 +943,7 @@ export const nexusApi: LiveApiType = {
   getScorecard: dispatchMode('getScorecard'),
   listAuditLogs: dispatchMode('listAuditLogs'),
   getAnalytics: dispatchMode('getAnalytics'),
+  exportAnalyticsCsvContent: dispatchMode('exportAnalyticsCsvContent'),
   resetDemoData: dispatchMode('resetDemoData'),
 };
 

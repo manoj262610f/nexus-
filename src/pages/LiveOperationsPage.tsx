@@ -14,7 +14,6 @@ import {
   YAxis,
 } from 'recharts';
 import { useOperatingMode } from '../context/OperatingModeContext';
-import { demoProvider } from '../demo/demoProvider';
 import { nexusApi } from '../services/api';
 import type {
   EnterpriseSnapshot,
@@ -70,10 +69,10 @@ export function LiveOperationsPage({
   }, [enterprise, isDemoMode]);
 
   const timeSeries: TelemetryTimePoint[] = useMemo(() => {
-    if (isDemoMode) {
-      return demoProvider.getTimeSeries();
-    }
     if (!enterprise) return [];
+    if (enterprise.timeSeries && enterprise.timeSeries.length > 0) {
+      return enterprise.timeSeries;
+    }
     const services = enterprise.services;
     const total = services.length || 1;
     const unhealthy = services.filter((s) => s.healthStatus === 'UNHEALTHY').length;
@@ -93,7 +92,7 @@ export function LiveOperationsPage({
         incidentCount: incidents.filter((i) => i.status !== 'RESOLVED' && i.status !== 'CLOSED').length,
       },
     ];
-  }, [isDemoMode, enterprise, incidents]);
+  }, [enterprise, incidents]);
 
   if (!enterprise) {
     return (
@@ -188,7 +187,7 @@ export function LiveOperationsPage({
             <span>{enterprise.companyName.toUpperCase()} LIVE OPERATIONS · {isDemoMode ? 'SIMULATED TELEMETRY' : 'LIVE TELEMETRY'}</span>
           </div>
           <h2 className="text-lg font-semibold text-white">
-            Simulated Enterprise Health &amp; Telemetry Stream
+            {isDemoMode ? 'Simulated Enterprise Health & Telemetry Stream' : 'Live Enterprise Health & Telemetry Stream'}
           </h2>
           <p className="text-xs text-slate-400 max-w-2xl">
             {enterprise.simulatedBanner} Current environment mode:{' '}

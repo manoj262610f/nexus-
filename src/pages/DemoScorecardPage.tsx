@@ -62,7 +62,7 @@ export function DemoScorecardPage({ onToast }: DemoScorecardPageProps) {
     {
       label: 'Correct Runbook Matches',
       value: `${scorecard.correctRunbookMatches} / ${scorecard.evaluatedRunbookCases}`,
-      sub: 'Matched against predefined RB-001..RB-009 library',
+      sub: `Matched against predefined ${isDemoMode ? 'RB-001..RB-010' : 'RB-001..RB-009'} library`,
       accent: 'text-violet-400',
     },
     {

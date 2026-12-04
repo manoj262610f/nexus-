@@ -515,6 +515,7 @@ export interface EnterpriseSnapshot {
   qbiteScenarios: DemoScenario[];
   legacyScenarios: DemoScenario[];
   eventStream: SimulationStreamEvent[];
+  timeSeries?: TelemetryTimePoint[];
 }
 
 export interface CopilotResponse {

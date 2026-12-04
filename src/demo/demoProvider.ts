@@ -5,6 +5,7 @@ import type {
   CopilotResponse,
   DashboardSummary,
   DemoScenario,
+  DemoScenarioKey,
   DiagnosticLogRecord,
   EnterpriseSnapshot,
   ExecutionRecord,
@@ -56,7 +57,7 @@ import {
   runDemoTriage,
   validateDemoExecutionAuthorization,
 } from './demoEngines';
-import { FALSE_POSITIVE_SCENARIO, QBITE_SEVEN_SCENARIO_TEMPLATES } from './demoSeed';
+import { FALSE_POSITIVE_SCENARIO, QBITE_SEVEN_SCENARIO_TEMPLATES, QBITE_TOPOLOGY_EDGES } from './demoSeed';
 import { demoStore } from './demoStore';
 
 const delay = (ms = 40) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -894,18 +895,26 @@ export const demoProvider = {
       const opts = [rec.selectedRunbook, ...rec.alternatives.map((a) => s.runbooks.find((r) => r.id === a.runbookId))]
         .filter((r): r is RunbookRecord => Boolean(r))
         .slice(0, 3);
-      rankedOptionsByIncident[inc.id] = opts.map((rb, idx) => ({
-        rank: idx + 1,
-        actionType: rb.actionType,
-        actionName: `${rb.id}: ${rb.name}`,
-        description: rb.description,
-        expectedOutcome: rb.expectedResults,
-        riskLevel: rb.riskLevel,
-        suitabilityReason: idx === 0 ? rec.explanation : `Alternative runbook for ${inc.affectedService}.`,
-        preconditions: rb.preconditions,
-        verificationCriteria: rb.verificationCriteria,
-        rollbackRecommendation: rb.rollbackInstructions,
-      }));
+      rankedOptionsByIncident[inc.id] = opts.map((rb, idx) => {
+        const alt = rec.alternatives.find((a) => a.runbookId === rb.id);
+        return {
+          rank: idx + 1,
+          actionType: rb.actionType,
+          actionName: `${rb.id}: ${rb.name}`,
+          description: rb.description,
+          expectedOutcome: rb.expectedResults,
+          riskLevel: rb.riskLevel,
+          suitabilityReason:
+            idx === 0
+              ? rec.explanation
+              : alt?.reason
+                ? `${alt.reason}${alt.preconditionsSatisfied ? '' : ' (Preconditions currently unmet)'}`
+                : `Alternative runbook for ${inc.affectedService}.`,
+          preconditions: rb.preconditions,
+          verificationCriteria: rb.verificationCriteria,
+          rollbackRecommendation: rb.rollbackInstructions,
+        };
+      });
     }
 
     return {
@@ -1475,30 +1484,49 @@ export const demoProvider = {
     faultType: SimulatedFaultType;
     targetService: string;
     actor?: string;
+    scenarioKey?: DemoScenarioKey;
+    severity?: IncidentSeverity;
+    description?: string;
   }): Promise<SimulatedFaultResult> => {
-    const keyMap: Record<SimulatedFaultType, string> = {
+    const keyMap: Record<SimulatedFaultType, DemoScenarioKey> = {
       DB_CONNECTIVITY: 'ORDER_WRITE_FAILURE',
       SERVICE_OUTAGE: 'CLIENT_RUNTIME_ERROR',
       API_FAILURE: 'KITCHEN_QUEUE_LAG',
       LATENCY_SPIKE: 'SERVICE_LATENCY_SPIKE',
     };
+    const resolvedKey = payload.scenarioKey || keyMap[payload.faultType];
+    const actor = payload.actor || 'Demo Fault Lab';
     const res = demoStore.injectScenario({
-      scenarioKeyOrIncidentId: keyMap[payload.faultType],
+      scenarioKeyOrIncidentId: resolvedKey,
       affectedService: payload.targetService,
-      actor: payload.actor || 'Demo Fault Lab',
+      severity: payload.severity,
+      description: payload.description,
+      actor,
     });
     const s = demoStore.getState();
-    const tpl = QBITE_SEVEN_SCENARIO_TEMPLATES.find((t) => t.key === keyMap[payload.faultType])!;
+    const tpl = QBITE_SEVEN_SCENARIO_TEMPLATES.find((t) => t.key === resolvedKey) || QBITE_SEVEN_SCENARIO_TEMPLATES[0];
+    const peerEdge =
+      QBITE_TOPOLOGY_EDGES.find((e) => e.from === payload.targetService && e.to !== 'student') ||
+      QBITE_TOPOLOGY_EDGES.find((e) => e.to === payload.targetService && e.from !== 'student');
+    const correlatedService =
+      payload.targetService === tpl.service
+        ? tpl.correlatedService
+        : peerEdge
+          ? peerEdge.from === payload.targetService
+            ? peerEdge.to
+            : peerEdge.from
+          : tpl.correlatedService;
+
     return {
       ok: true,
       faultType: payload.faultType,
       targetService: payload.targetService,
-      correlatedService: tpl.correlatedService,
+      correlatedService,
       incident: res.incident,
       logs: s.logs.filter((l) => l.incidentId === res.incident.id),
       ticket: s.tickets.find((t) => t.incidentId === res.incident.id)!,
       enterprise: buildDemoEnterpriseSnapshot(s),
-      message: `Simulated ${payload.faultType} injected into ${payload.targetService} (cascading impact on ${tpl.correlatedService}).`,
+      message: `Simulated ${res.scenarioName} (${payload.faultType}) injected into ${payload.targetService} (cascading impact on ${correlatedService}).`,
     };
   },
 
@@ -1516,56 +1544,190 @@ export const demoProvider = {
     result?: string;
   }): Promise<{ auditLogs: AuditLogRecord[] }> => {
     const s = demoStore.getState();
-    let list = [...s.auditLogs];
-    if (params?.incidentId) {
-      const q = params.incidentId.toLowerCase();
-      list = list.filter((a) => (a.incidentId || '').toLowerCase().includes(q) || a.description.toLowerCase().includes(q));
-    }
-    if (params?.actionType && params.actionType !== 'ALL') {
-      list = list.filter((a) => a.eventType === params.actionType);
-    }
-    if (params?.service && params.service !== 'ALL') {
-      list = list.filter((a) => {
-        const inc = a.incidentId ? s.incidents.find((i) => i.id === a.incidentId) : null;
-        return inc?.affectedService === params.service || JSON.stringify(a.metadata).includes(params.service!);
-      });
-    }
-    return { auditLogs: list };
+    const incMap = new Map(s.incidents.map((i) => [i.id, i]));
+    const severityFilter = params?.severity?.trim().toUpperCase();
+    const serviceFilter = params?.service?.trim().toLowerCase();
+    const actionTypeFilter = params?.actionType?.trim().toUpperCase();
+    const fromFilter = params?.from?.trim();
+    const toFilter = params?.to?.trim();
+    const resultFilter = params?.result?.trim().toUpperCase();
+    const incidentQuery = params?.incidentId?.trim().toLowerCase();
+
+    const filtered = s.auditLogs.filter((entry) => {
+      if (incidentQuery) {
+        const matchesIncidentOrDesc =
+          (entry.incidentId || '').toLowerCase().includes(incidentQuery) ||
+          entry.description.toLowerCase().includes(incidentQuery);
+        if (!matchesIncidentOrDesc) return false;
+      }
+      const linked = entry.incidentId ? incMap.get(entry.incidentId) : undefined;
+      if (severityFilter && severityFilter !== 'ALL' && linked?.severity !== severityFilter) {
+        return false;
+      }
+      if (serviceFilter && serviceFilter !== 'all') {
+        const matchesService =
+          linked?.affectedService.toLowerCase() === serviceFilter ||
+          JSON.stringify(entry.metadata).toLowerCase().includes(serviceFilter);
+        if (!matchesService) return false;
+      }
+      if (actionTypeFilter && actionTypeFilter !== 'ALL' && entry.eventType !== actionTypeFilter) {
+        return false;
+      }
+      if (fromFilter && entry.createdAt.slice(0, 10) < fromFilter) {
+        return false;
+      }
+      if (toFilter && entry.createdAt.slice(0, 10) > toFilter) {
+        return false;
+      }
+      if (resultFilter && resultFilter !== 'ALL') {
+        const metaResult = String(entry.metadata?.result || entry.metadata?.outcome || '').toUpperCase();
+        const desc = entry.description.toUpperCase();
+        if (resultFilter === 'VERIFIED' && !metaResult.includes('VERIFIED') && !desc.includes('VERIFIED')) {
+          return false;
+        }
+        if (
+          resultFilter === 'FAILED' &&
+          !metaResult.includes('FAILED') &&
+          !entry.eventType.includes('FAILED') &&
+          !desc.includes('FAILED')
+        ) {
+          return false;
+        }
+        if (resultFilter === 'BLOCKED' && entry.eventType !== 'EXECUTION_BLOCKED' && !metaResult.includes('BLOCKED')) {
+          return false;
+        }
+        if (resultFilter === 'APPROVED' && entry.eventType !== 'APPROVAL_GRANTED' && metaResult !== 'APPROVED') {
+          return false;
+        }
+        if (resultFilter === 'REJECTED' && entry.eventType !== 'APPROVAL_REJECTED' && metaResult !== 'REJECTED') {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    return { auditLogs: filtered };
   },
 
-  getAnalytics: async () => {
+  getAnalytics: async (from?: string, to?: string) => {
     const s = demoStore.getState();
-    const summary = buildDemoDashboardSummary(s);
+    const incidents = s.incidents.filter((inc) => {
+      const day = inc.createdAt.slice(0, 10);
+      if (from && day < from) return false;
+      if (to && day > to) return false;
+      return true;
+    });
+
+    const incidentIds = new Set(incidents.map((i) => i.id));
+    const filteredExecutions = s.executions.filter((e) => incidentIds.has(e.incidentId));
+    const filteredApprovals = s.approvals.filter((a) => incidentIds.has(a.incidentId));
+    const filteredInvestigations = s.investigations.filter((inv) => incidentIds.has(inv.incidentId));
+
+    const acked = incidents.filter((i) => i.acknowledgedAt);
+    const mttaMinutes =
+      acked.length > 0
+        ? Math.round(
+            acked.reduce(
+              (acc, i) =>
+                acc + Math.max(1, (new Date(i.acknowledgedAt!).getTime() - new Date(i.createdAt).getTime()) / 60000),
+              0
+            ) / acked.length
+          )
+        : 0;
+
+    const resolved = incidents.filter((i) => i.resolvedAt);
+    const mttrMinutes =
+      resolved.length > 0
+        ? Math.round(
+            resolved.reduce(
+              (acc, i) =>
+                acc + Math.max(1, (new Date(i.resolvedAt!).getTime() - new Date(i.createdAt).getTime()) / 60000),
+              0
+            ) / resolved.length
+          )
+        : 0;
+
+    const decidedApprovals = filteredApprovals.filter((a) => a.decidedAt);
+    const approvalTurnaroundMinutes =
+      decidedApprovals.length > 0
+        ? Math.round(
+            decidedApprovals.reduce(
+              (acc, a) =>
+                acc + Math.max(1, (new Date(a.decidedAt!).getTime() - new Date(a.requestedAt).getTime()) / 60000),
+              0
+            ) / decidedApprovals.length
+          )
+        : 0;
+
     const serviceMap = new Map<string, number>();
-    for (const i of s.incidents) {
+    const categoryMap = new Map<string, number>();
+    for (const i of incidents) {
       serviceMap.set(i.affectedService, (serviceMap.get(i.affectedService) || 0) + 1);
+      categoryMap.set(i.category, (categoryMap.get(i.category) || 0) + 1);
     }
+
+    const severities: IncidentSeverity[] = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
+    const severityBreakdown = severities.map((name) => ({
+      name,
+      count: incidents.filter((i) => i.severity === name).length,
+    }));
+
+    const categoryBreakdown = Array.from(categoryMap.entries())
+      .map(([name, count]) => ({ name, count }))
+      .filter((c) => c.count > 0);
+
+    const recurringServices = Array.from(serviceMap.entries())
+      .map(([service, count]) => ({ service, count }))
+      .sort((a, b) => b.count - a.count);
+
+    const approvalBreakdown = [
+      { name: 'APPROVED', count: filteredApprovals.filter((a) => a.status === 'APPROVED').length },
+      { name: 'PENDING', count: filteredApprovals.filter((a) => a.status === 'PENDING').length },
+      { name: 'MORE_EVIDENCE', count: filteredApprovals.filter((a) => a.status === 'MORE_EVIDENCE_REQUESTED').length },
+      { name: 'REJECTED', count: filteredApprovals.filter((a) => a.status === 'REJECTED').length },
+    ].filter((x) => x.count > 0);
+
+    const verificationBreakdown = [
+      {
+        name: 'VERIFIED',
+        count: filteredExecutions.filter(
+          (e) => e.verification.outcome === 'VERIFIED' || (e.verification.passed && !e.verification.outcome)
+        ).length,
+      },
+      {
+        name: 'FAILED',
+        count: filteredExecutions.filter(
+          (e) => e.verification.outcome === 'FAILED' || (!e.verification.passed && e.verification.outcome !== 'INCONCLUSIVE')
+        ).length,
+      },
+      {
+        name: 'INCONCLUSIVE',
+        count: filteredExecutions.filter((e) => e.verification.outcome === 'INCONCLUSIVE').length,
+      },
+    ].filter((x) => x.count > 0);
+
+    const investigationBreakdown = [
+      { name: 'GEMINI AI', count: filteredInvestigations.filter((i) => i.provider === 'GEMINI').length },
+      { name: 'DEMO ANALYZER', count: filteredInvestigations.filter((i) => i.provider !== 'GEMINI').length },
+    ].filter((x) => x.count > 0);
+
     return {
       totals: {
-        incidentVolume: s.incidents.length,
-        mttaMinutes: 2.8,
-        mttrMinutes: summary.metrics.avgResolutionMinutes,
-        successfulRecoveries: s.executions.filter((e) => e.verification.passed).length,
-        failedRecoveries: s.executions.filter((e) => !e.verification.passed).length,
-        approvalTurnaroundMinutes: 4.5,
-        pendingApprovals: s.approvals.filter((a) => a.status === 'PENDING').length,
+        incidentVolume: incidents.length,
+        mttaMinutes,
+        mttrMinutes,
+        successfulRecoveries: filteredExecutions.filter((e) => e.status === 'SUCCESS').length,
+        failedRecoveries: filteredExecutions.filter((e) => e.status !== 'SUCCESS').length,
+        approvalTurnaroundMinutes,
+        pendingApprovals: filteredApprovals.filter((a) => a.status === 'PENDING').length,
       },
-      severityBreakdown: summary.charts.severityDistribution.map((d) => ({ name: d.name, count: d.value })),
-      categoryBreakdown: summary.charts.categoryDistribution.map((d) => ({ name: d.name, count: d.value })),
-      recurringServices: Array.from(serviceMap.entries()).map(([service, count]) => ({ service, count })),
-      approvalBreakdown: [
-        { name: 'APPROVED', count: s.approvals.filter((a) => a.status === 'APPROVED').length },
-        { name: 'PENDING', count: s.approvals.filter((a) => a.status === 'PENDING').length },
-        { name: 'REJECTED', count: s.approvals.filter((a) => a.status === 'REJECTED').length },
-      ],
-      verificationBreakdown: [
-        { name: 'VERIFIED', count: s.executions.filter((e) => e.verification.passed).length },
-        { name: 'FAILED', count: s.executions.filter((e) => !e.verification.passed).length },
-      ],
-      investigationBreakdown: [
-        { name: 'COMPLETED', count: s.investigations.filter((i) => i.status === 'COMPLETED').length },
-      ],
-      incidents: s.incidents,
+      severityBreakdown,
+      categoryBreakdown,
+      recurringServices,
+      approvalBreakdown,
+      verificationBreakdown,
+      investigationBreakdown,
+      incidents,
     };
   },
 
@@ -1577,9 +1739,14 @@ export const demoProvider = {
     };
   },
 
+  exportAnalyticsCsvContent: async (from?: string, to?: string): Promise<{ csv: string; filename: string }> => ({
+    csv: generateDemoAnalyticsCsv(demoStore.getState(), from, to),
+    filename: 'qbite-nexus-demo-incidents-report.csv',
+  }),
+
   // Demo-specific helpers
   getTimeSeries: () => demoStore.getState().timeSeries,
-  exportAnalyticsCsv: () => generateDemoAnalyticsCsv(demoStore.getState()),
+  exportAnalyticsCsv: (from?: string, to?: string) => generateDemoAnalyticsCsv(demoStore.getState(), from, to),
   injectCustomScenario: demoStore.injectScenario.bind(demoStore),
   tickSimulation: demoStore.stepTick.bind(demoStore),
 };

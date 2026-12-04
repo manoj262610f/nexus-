@@ -178,7 +178,7 @@ export function QBiteInfrastructurePage({ enterprise, onNavigate }: QBiteInfrast
         </div>
       </div>
 
-      {/* 6 Virtual Services Detailed Cards */}
+      {/* QBite Virtual Services Detailed Cards */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-white">
@@ -199,7 +199,9 @@ export function QBiteInfrastructurePage({ enterprise, onNavigate }: QBiteInfrast
                     <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400">
                       <span>{svc.tier.toUpperCase()}</span>
                       <span>·</span>
-                      <span className="text-amber-300">SIMULATED</span>
+                      <span className={isRealQBite ? 'text-emerald-300' : 'text-amber-300'}>
+                        {isRealQBite ? 'READ-ONLY LIVE' : 'SIMULATED'}
+                      </span>
                     </div>
                     <h4 className="text-sm font-semibold text-white mt-0.5">
                       {svc.displayName}{' '}

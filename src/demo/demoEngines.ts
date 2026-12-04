@@ -571,6 +571,7 @@ export function buildDemoEnterpriseSnapshot(state: DemoSimulationState): Enterpr
     qbiteScenarios: scenarioDefs,
     legacyScenarios,
     eventStream,
+    timeSeries: state.timeSeries,
   };
 }
 
@@ -1469,10 +1470,16 @@ export function buildDemoScorecard(state: DemoSimulationState): ScorecardMetrics
   };
 }
 
-export function generateDemoAnalyticsCsv(state: DemoSimulationState): string {
+export function generateDemoAnalyticsCsv(state: DemoSimulationState, from?: string, to?: string): string {
   const header = ['IncidentID', 'Title', 'Severity', 'Category', 'Status', 'AffectedService', 'Environment', 'CreatedAt', 'ResolvedAt'].join(',');
   const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const rows = state.incidents.map((i) =>
+  const filtered = state.incidents.filter((i) => {
+    const t = i.createdAt.slice(0, 10);
+    if (from && t < from) return false;
+    if (to && t > to) return false;
+    return true;
+  });
+  const rows = filtered.map((i) =>
     [i.id, i.title, i.severity, i.category, i.status, i.affectedService, i.environment, i.createdAt, i.resolvedAt || ''].map(esc).join(',')
   );
   return [header, ...rows].join('\n');

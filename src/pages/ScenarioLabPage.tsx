@@ -13,7 +13,6 @@ import { useCallback, useEffect, useState } from 'react';
 import { ConfirmModal } from '../components/ConfirmModal';
 import type { ToastMessage } from '../components/Toast';
 import { useOperatingMode } from '../context/OperatingModeContext';
-import { demoProvider } from '../demo/demoProvider';
 import { nexusApi } from '../services/api';
 import type {
   DemoScenario,
@@ -151,57 +150,20 @@ export function ScenarioLabPage({
     setBusyId('FAULT_SIM');
     try {
       const selectedMeta = CUSTOM_SCENARIO_TYPES.find((c) => c.value === scenarioKey) || CUSTOM_SCENARIO_TYPES[0];
-      if (isDemoMode) {
-        const injected = demoProvider.injectCustomScenario({
-          scenarioKeyOrIncidentId: scenarioKey,
-          severity: customSeverity,
-          affectedService: targetService,
-          description: customDescription.trim() || undefined,
-          actor: operatorName,
-        });
-        setFaultResult({
-          ok: true,
-          faultType: selectedMeta.faultType,
-          targetService,
-          correlatedService: selectedMeta.defaultService,
-          incident: injected.incident,
-          logs: [],
-          ticket: {
-            id: `TKT-${injected.incident.id}`,
-            incidentId: injected.incident.id,
-            title: injected.incident.title,
-            description: injected.incident.description,
-            category: injected.incident.category,
-            severity: injected.incident.severity,
-            priority: customSeverity === 'CRITICAL' ? 'P1' : customSeverity === 'HIGH' ? 'P2' : 'P3',
-            status: 'NEW',
-            assignedTeam: 'Order Processing SRE',
-            assignedOperator: operatorName,
-            affectedService: targetService,
-            aiDiagnosis: null,
-            selectedRunbookId: null,
-            selectedRunbookName: null,
-            approvalStatus: 'NOT_REQUESTED',
-            executionStatus: 'NOT_STARTED',
-            verificationResult: null,
-            resolutionNotes: null,
-            createdAt: injected.incident.createdAt,
-            updatedAt: injected.incident.updatedAt,
-            activityHistory: [],
-          },
-          enterprise: (await nexusApi.getEnterprise()).enterprise,
-          message: `Injected ${injected.scenarioName} (${injected.incident.id}) targeting ${targetService}.`,
-        });
-        onToast('warning', `${injected.scenarioName} Injected`, `${injected.incident.id} created on ${targetService}`);
-      } else {
-        const res = await nexusApi.triggerSimulatedFault({
-          faultType: selectedMeta.faultType,
-          targetService,
-          actor: operatorName,
-        });
-        setFaultResult(res);
-        onToast('warning', `${selectedMeta.label} Injected on ${targetService}`, res.message);
-      }
+      const res = await nexusApi.triggerSimulatedFault({
+        faultType: selectedMeta.faultType,
+        targetService,
+        actor: operatorName,
+        scenarioKey,
+        severity: customSeverity,
+        description: customDescription.trim() || undefined,
+      });
+      setFaultResult(res);
+      onToast(
+        'warning',
+        `${selectedMeta.label} Injected on ${targetService}`,
+        `${res.incident.id} & ticket ${res.ticket.id} created (${res.logs.length} log bundle).`
+      );
       await Promise.all([loadScenarios(), onRefreshShell()]);
     } catch (err) {
       onToast('error', 'Simulated fault injection failed', err instanceof Error ? err.message : undefined);

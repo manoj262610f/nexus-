@@ -74,6 +74,7 @@ export function TicketsPage({
 
   const selectedTicketIdRef = useRef<string | null>(selectedTicketIdProp ?? null);
   selectedTicketIdRef.current = selectedTicketId;
+  const lastAppliedIncidentIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (selectedTicketIdProp !== undefined) {
@@ -98,6 +99,19 @@ export function TicketsPage({
         search: search.trim() || undefined,
       });
       setTickets(res.tickets);
+
+      const incidentChanged = Boolean(selectedIncidentId && selectedIncidentId !== lastAppliedIncidentIdRef.current);
+      if (incidentChanged && selectedIncidentId) {
+        const match = res.tickets.find((t) => t.incidentId === selectedIncidentId);
+        if (match) {
+          lastAppliedIncidentIdRef.current = selectedIncidentId;
+          if (!selectedTicketIdProp || selectedTicketIdProp === match.id || res.tickets.every((t) => t.id !== selectedTicketIdProp)) {
+            handleSelectTicket(match.id);
+            return;
+          }
+        }
+      }
+
       const currentSelected = selectedTicketIdRef.current;
       if (currentSelected && res.tickets.some((t) => t.id === currentSelected)) {
         return;
@@ -105,6 +119,7 @@ export function TicketsPage({
       if (selectedIncidentId) {
         const match = res.tickets.find((t) => t.incidentId === selectedIncidentId);
         if (match) {
+          lastAppliedIncidentIdRef.current = selectedIncidentId;
           handleSelectTicket(match.id);
           return;
         }
@@ -117,7 +132,7 @@ export function TicketsPage({
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, priorityFilter, search, selectedIncidentId, isDemoMode, handleSelectTicket, onToast]);
+  }, [statusFilter, priorityFilter, search, selectedIncidentId, selectedTicketIdProp, isDemoMode, handleSelectTicket, onToast]);
 
   useEffect(() => {
     void loadTickets();

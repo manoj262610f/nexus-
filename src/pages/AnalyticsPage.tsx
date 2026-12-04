@@ -2,7 +2,6 @@ import { BarChart3, Download } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useOperatingMode } from '../context/OperatingModeContext';
-import { demoProvider } from '../demo/demoProvider';
 import { nexusApi, type AnalyticsResponse } from '../services/api';
 import { severityTextClass, statusLabel, statusTextClass } from '../utils/format';
 
@@ -33,30 +32,25 @@ export function AnalyticsPage({ onToast }: AnalyticsPageProps) {
     void loadAnalytics();
   }, [fromDate, toDate, isDemoMode]);
 
-  const csvUrl = `/api/v1/analytics/export.csv${
-    fromDate || toDate
-      ? `?${new URLSearchParams({
-          ...(fromDate ? { from: fromDate } : {}),
-          ...(toDate ? { to: toDate } : {}),
-        }).toString()}`
-      : ''
-  }`;
-
-  const handleDemoCsvExport = () => {
+  const handleCsvExport = async () => {
     try {
-      const csv = demoProvider.exportAnalyticsCsv();
+      const { csv, filename } = await nexusApi.exportAnalyticsCsvContent(fromDate || undefined, toDate || undefined);
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'qbite-nexus-demo-incidents-report.csv';
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      onToast('success', 'CSV Exported (Demo Sandbox)', 'Downloaded offline analytics dataset.');
+      onToast(
+        'success',
+        isDemoMode ? 'CSV Exported (Demo Sandbox)' : 'CSV Exported (Live Workspace)',
+        fromDate || toDate ? 'Downloaded date-filtered analytics dataset.' : 'Downloaded analytics dataset.'
+      );
     } catch (err) {
-      onToast('error', 'Failed to export Demo CSV', err instanceof Error ? err.message : undefined);
+      onToast('error', 'Failed to export CSV', err instanceof Error ? err.message : undefined);
     }
   };
 
@@ -115,25 +109,14 @@ export function AnalyticsPage({ onToast }: AnalyticsPageProps) {
               Clear
             </button>
           )}
-          {isDemoMode ? (
-            <button
-              type="button"
-              onClick={handleDemoCsvExport}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export CSV</span>
-            </button>
-          ) : (
-            <a
-              href={csvUrl}
-              download="qbite-nexus-incidents-report.csv"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export CSV</span>
-            </a>
-          )}
+          <button
+            type="button"
+            onClick={() => void handleCsvExport()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export CSV</span>
+          </button>
         </div>
       </div>
 
@@ -160,7 +143,9 @@ export function AnalyticsPage({ onToast }: AnalyticsPageProps) {
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5">
-              <h3 className="text-sm font-semibold text-white mb-3">Severity Breakdown (Demo Data)</h3>
+              <h3 className="text-sm font-semibold text-white mb-3">
+                Severity Breakdown ({isDemoMode ? 'Demo Data' : 'Live Workspace'})
+              </h3>
               <div className="h-56 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={data.severityBreakdown}>
@@ -175,7 +160,9 @@ export function AnalyticsPage({ onToast }: AnalyticsPageProps) {
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5">
-              <h3 className="text-sm font-semibold text-white mb-3">Category Breakdown (Demo Data)</h3>
+              <h3 className="text-sm font-semibold text-white mb-3">
+                Category Breakdown ({isDemoMode ? 'Demo Data' : 'Live Workspace'})
+              </h3>
               <div className="h-56 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={data.categoryBreakdown}>
@@ -249,7 +236,9 @@ export function AnalyticsPage({ onToast }: AnalyticsPageProps) {
             </div>
 
             <div className="lg:col-span-8 rounded-xl border border-slate-800 bg-[#0B1220] p-5 overflow-x-auto">
-              <h3 className="text-sm font-semibold text-white mb-3">Simulated Incident Dataset</h3>
+              <h3 className="text-sm font-semibold text-white mb-3">
+                {isDemoMode ? 'Simulated Incident Dataset' : 'Incident Dataset'}
+              </h3>
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="border-b border-slate-800 text-[11px] text-slate-400">

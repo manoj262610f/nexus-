@@ -624,15 +624,21 @@ export function MissionModeView({
               <>
                 <div className="text-xs font-mono text-cyan-400">STAGE 5 · DIAGNOSTIC EVIDENCE &amp; LOGS</div>
                 <h2 className="text-xl font-bold text-white">Attached Synthetic Diagnostic Logs ({bundle.logs.length})</h2>
-                {bundle.logs.map((log) => (
-                  <div key={log.id} className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-2 text-xs">
-                    <div className="flex justify-between font-mono text-cyan-400">
-                      <span>{log.sourceName}</span>
-                      <span>{log.entryCount} lines · {log.errorCount} errors</span>
-                    </div>
-                    <pre className="font-mono text-slate-200 whitespace-pre-wrap">{log.rawContent}</pre>
+                {bundle.logs.length === 0 ? (
+                  <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 text-xs text-slate-400">
+                    No raw diagnostic log bundles attached to this incident yet. Telemetry metrics remain available for analysis.
                   </div>
-                ))}
+                ) : (
+                  bundle.logs.map((log) => (
+                    <div key={log.id} className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-2 text-xs">
+                      <div className="flex justify-between font-mono text-cyan-400">
+                        <span>{log.sourceName}</span>
+                        <span>{log.entryCount} lines · {log.errorCount} errors</span>
+                      </div>
+                      <pre className="font-mono text-slate-200 whitespace-pre-wrap">{log.rawContent}</pre>
+                    </div>
+                  ))
+                )}
               </>
             )}
 
@@ -846,6 +852,22 @@ export function MissionModeView({
                   <p className="text-sm text-amber-300">Complete Stages 9 and 10 first.</p>
                 ) : (
                   <div className="space-y-3">
+                    <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-mono text-slate-300">
+                        Plan {latestPlan.id} · Gate {latestApproval.id}
+                      </span>
+                      <span
+                        className={`font-mono font-semibold ${
+                          latestApproval.status === 'APPROVED'
+                            ? 'text-emerald-400'
+                            : latestApproval.status === 'REJECTED'
+                              ? 'text-rose-400'
+                              : 'text-amber-300'
+                        }`}
+                      >
+                        Approval Status: {approvalStatusLabel(latestApproval.status)}
+                      </span>
+                    </div>
                     {!latestExecution && (
                       <button
                         type="button"
@@ -924,17 +946,23 @@ export function MissionModeView({
               <>
                 <div className="text-xs font-mono text-cyan-400">STAGE 13 · APPEND-ONLY AUDIT TIMELINE</div>
                 <h2 className="text-xl font-bold text-white">Complete Incident Lifecycle Audit Trail ({bundle.auditLogs.length})</h2>
-                <div className="rounded-lg border border-slate-800 bg-[#070B14] divide-y divide-slate-800 max-h-72 overflow-y-auto text-xs">
-                  {bundle.auditLogs.map((aud) => (
-                    <div key={aud.id} className="p-3 flex items-center justify-between gap-3">
-                      <div>
-                        <span className="font-mono text-cyan-400">{aud.eventType}</span>
-                        <p className="text-slate-200 mt-0.5">{aud.description}</p>
+                {bundle.auditLogs.length === 0 ? (
+                  <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 text-xs text-slate-400">
+                    No audit entries recorded for this incident yet.
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-slate-800 bg-[#070B14] divide-y divide-slate-800 max-h-72 overflow-y-auto text-xs">
+                    {bundle.auditLogs.map((aud) => (
+                      <div key={aud.id} className="p-3 flex items-center justify-between gap-3">
+                        <div>
+                          <span className="font-mono text-cyan-400">{aud.eventType}</span>
+                          <p className="text-slate-200 mt-0.5">{aud.description}</p>
+                        </div>
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                       </div>
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </>
             )}
 
@@ -967,7 +995,7 @@ export function MissionModeView({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-1">
                     <span className="font-mono text-cyan-400 flex items-center gap-1.5">
-                      <Activity className="w-3.5 h-3.5" /> Simulation Adapter ({enterprise?.integrationMode === 'SIMULATION' ? 'Active' : 'Standby'})
+                      <Activity className="w-3.5 h-3.5" /> Simulation Adapter ({isDemoMode || enterprise?.integrationMode === 'SIMULATION' ? 'Active' : 'Standby'})
                     </span>
                     <p className="text-slate-300">
                       Serves the 9 virtual QBite services, Incident Injection Lab, and safe simulated execution state.

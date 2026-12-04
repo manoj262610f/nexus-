@@ -382,4 +382,64 @@ test('NEXUS AI Complete Offline Demo Simulation & QBite 9-Service Sandbox Suite'
     assert.equal(fpInv.investigation.stages.length, 9);
     assert.ok(fpInv.report.primaryRootCause.toLowerCase().includes('transient') || fpInv.report.primaryRootCause.length > 10);
   });
+
+  await t.test('11. Unified DEMO triggerSimulatedFault, Audit 7-filter parity, date-bounded Analytics & CSV export', async () => {
+    setGlobalOperatingMode('DEMO');
+    await nexusApi.resetDemoData('Regression Tester');
+
+    // EnterpriseSnapshot carries timeSeries without direct demoProvider import
+    const entRes = await nexusApi.getEnterprise();
+    assert.ok(Array.isArray(entRes.enterprise.timeSeries) && entRes.enterprise.timeSeries.length >= 1);
+
+    // Unified fault injection returns real ticket + analyzed diagnostic logs
+    const fault = await nexusApi.triggerSimulatedFault({
+      faultType: 'API_FAILURE',
+      targetService: 'menu-api',
+      actor: 'Regression Tester',
+      scenarioKey: 'MENU_SYNC_MISMATCH',
+      severity: 'CRITICAL',
+      description: 'Custom menu cache mismatch regression check.',
+    });
+    assert.equal(fault.ok, true);
+    assert.equal(fault.incident.affectedService, 'menu-api');
+    assert.equal(fault.incident.severity, 'CRITICAL');
+    assert.ok(fault.logs.length >= 1);
+    assert.ok(fault.ticket.id.startsWith('TCK-'));
+
+    // Request more evidence to verify MORE_EVIDENCE breakdown + audit result filter
+    await nexusApi.investigateIncident(fault.incident.id, 'Regression Tester');
+    const planRes = await nexusApi.createRecoveryPlan(fault.incident.id, 'SIMULATED_MENU_SYNC_REFRESH', 'Regression Tester', 'RB-008');
+    await nexusApi.requestMoreEvidence(planRes.approval.id, 'Attach menu cache revision diff', 'Lead Reviewer');
+
+    const blockedAudits = await nexusApi.listAuditLogs({
+      incidentId: fault.incident.id,
+      severity: 'CRITICAL',
+      service: 'menu-api',
+    });
+    assert.ok(blockedAudits.auditLogs.length >= 3);
+
+    const noServiceAudits = await nexusApi.listAuditLogs({
+      incidentId: fault.incident.id,
+      service: 'non-existent-service',
+    });
+    assert.equal(noServiceAudits.auditLogs.length, 0);
+
+    const approvedAudits = await nexusApi.listAuditLogs({ result: 'APPROVED' });
+    assert.ok(approvedAudits.auditLogs.every((a) => a.eventType === 'APPROVAL_GRANTED' || String(a.metadata?.result || '').toUpperCase() === 'APPROVED'));
+
+    const futureFrom = '2099-01-01';
+    const emptyAuditWindow = await nexusApi.listAuditLogs({ from: futureFrom });
+    assert.equal(emptyAuditWindow.auditLogs.length, 0);
+
+    const analyticsFull = await nexusApi.getAnalytics();
+    assert.ok(analyticsFull.totals.incidentVolume >= 1);
+    assert.ok((analyticsFull.approvalBreakdown || []).some((b) => b.name === 'MORE_EVIDENCE' && b.count >= 1));
+    assert.ok((analyticsFull.investigationBreakdown || []).some((b) => b.name === 'DEMO ANALYZER' && b.count >= 1));
+
+    const analyticsFuture = await nexusApi.getAnalytics(futureFrom, '2099-12-31');
+    assert.equal(analyticsFuture.totals.incidentVolume, 0);
+
+    const csvFuture = await nexusApi.exportAnalyticsCsvContent(futureFrom, '2099-12-31');
+    assert.equal(csvFuture.csv.trim().split('\n').length, 1);
+  });
 });
