@@ -12,6 +12,7 @@ import {
   isQBiteOriginAllowed,
   resolveQBiteEventCorsHeaders,
 } from '../services/qbite-event-auth';
+import { FirestoreAdapterAuthError } from '../services/firestore-adapter';
 import type { StorageAdapter } from '../services/storage';
 import type { WorkerEnv } from '../types/env';
 
@@ -100,18 +101,25 @@ export async function handleIngestQBiteEvent(
   // Per-IP rate limit prior to JWT/JWKS verification to prevent unauthenticated flood amplification
   const ipKey = await extractClientIpKey(request, env);
   const ipLimitMax = parseLimitSetting(env.QBITE_RATE_LIMIT_IP_MAX, DEFAULT_IP_RATE_LIMIT_MAX, 1, 600);
-  const ipRate = await storage.checkAndConsumeRateLimit({
-    key: `qbite:ingest:${ipKey}`,
-    limit: ipLimitMax,
-    windowSeconds: RATE_LIMIT_WINDOW_SECONDS,
-  });
-  if (!ipRate.allowed) {
-    return errorResponse(
-      `Too many requests from this client IP. Retry after ${ipRate.retryAfterSeconds}s.`,
-      429,
-      'RATE_LIMITED',
-      { ...corsHeaders, ...buildRateLimitHeaders(ipRate, true) }
-    );
+  try {
+    const ipRate = await storage.checkAndConsumeRateLimit({
+      key: `qbite:ingest:${ipKey}`,
+      limit: ipLimitMax,
+      windowSeconds: RATE_LIMIT_WINDOW_SECONDS,
+    });
+    if (!ipRate.allowed) {
+      return errorResponse(
+        `Too many requests from this client IP. Retry after ${ipRate.retryAfterSeconds}s.`,
+        429,
+        'RATE_LIMITED',
+        { ...corsHeaders, ...buildRateLimitHeaders(ipRate, true) }
+      );
+    }
+  } catch (err) {
+    if (err instanceof FirestoreAdapterAuthError) {
+      return errorResponse(err.message, err.status, err.code, corsHeaders);
+    }
+    throw err;
   }
 
   const auth = await authenticateQBiteEventRequest(request, rawBody, env);
@@ -124,11 +132,19 @@ export async function handleIngestQBiteEvent(
     auth.authMethod === 'HMAC_SHA256'
       ? DEFAULT_HMAC_RATE_LIMIT_MAX
       : parseLimitSetting(env.QBITE_RATE_LIMIT_USER_MAX, DEFAULT_USER_RATE_LIMIT_MAX, 1, 300);
-  const callerRate = await storage.checkAndConsumeRateLimit({
-    key: `qbite:caller:${auth.sourceId}`,
-    limit: callerLimitMax,
-    windowSeconds: RATE_LIMIT_WINDOW_SECONDS,
-  });
+  let callerRate: Awaited<ReturnType<StorageAdapter['checkAndConsumeRateLimit']>>;
+  try {
+    callerRate = await storage.checkAndConsumeRateLimit({
+      key: `qbite:caller:${auth.sourceId}`,
+      limit: callerLimitMax,
+      windowSeconds: RATE_LIMIT_WINDOW_SECONDS,
+    });
+  } catch (err) {
+    if (err instanceof FirestoreAdapterAuthError) {
+      return errorResponse(err.message, err.status, err.code, corsHeaders);
+    }
+    throw err;
+  }
   if (!callerRate.allowed) {
     return errorResponse(
       `Rate limit exceeded for ${auth.sourceId}. Retry after ${callerRate.retryAfterSeconds}s.`,
@@ -172,66 +188,76 @@ export async function handleIngestQBiteEvent(
     simulated: false,
   };
 
-  const result = await storage.recordQBiteEvent(record);
+  try {
+    const result = await storage.recordQBiteEvent(record);
 
-  if (!result.duplicate) {
-    const audit: AuditLogRecord = {
-      id: newId('AUD'),
-      incidentId: null,
-      eventType: 'QBITE_EVENT_INGESTED',
-      actor: auth.sourceId,
-      description: `Ingested QBite operational event ${result.event.eventType} on ${result.event.service} (${result.event.severity}).`,
-      metadata: {
+    if (!result.duplicate) {
+      const audit: AuditLogRecord = {
+        id: newId('AUD'),
+        incidentId: null,
+        eventType: 'QBITE_EVENT_INGESTED',
+        actor: auth.sourceId,
+        description: `Ingested QBite operational event ${result.event.eventType} on ${result.event.service} (${result.event.severity}).`,
+        metadata: {
+          ingestId: result.event.ingestId,
+          eventId: result.event.eventId,
+          authMethod: result.event.authMethod,
+          service: result.event.service,
+          severity: result.event.severity,
+          strippedPiiFieldCount: validation.data.strippedPiiFields.length,
+          strippedPiiFields: validation.data.strippedPiiFields,
+        },
+        createdAt: receivedAt,
+      };
+      await storage.addAuditLog(audit);
+
+      await storage.addSystemEvent({
+        id: newId('SYS'),
+        component: 'QBite Event Ingest',
+        severity:
+          result.event.severity === 'CRITICAL'
+            ? 'ERROR'
+            : result.event.severity === 'HIGH'
+              ? 'WARNING'
+              : 'INFO',
+        message: `Accepted ${result.event.eventType} for ${result.event.service} from ${result.event.sourceId} (${result.event.authMethod}).`,
+        details: {
+          ingestId: result.event.ingestId,
+          eventId: result.event.eventId,
+          service: result.event.service,
+          severity: result.event.severity,
+          strippedPiiFieldCount: validation.data.strippedPiiFields.length,
+        },
+        createdAt: receivedAt,
+      });
+    }
+
+    return jsonResponse(
+      {
+        ok: true,
+        accepted: result.accepted,
+        duplicate: result.duplicate,
         ingestId: result.event.ingestId,
         eventId: result.event.eventId,
+        sourceId: result.event.sourceId,
         authMethod: result.event.authMethod,
         service: result.event.service,
         severity: result.event.severity,
-        strippedPiiFieldCount: validation.data.strippedPiiFields.length,
+        receivedAt: result.event.receivedAt,
         strippedPiiFields: validation.data.strippedPiiFields,
       },
-      createdAt: receivedAt,
-    };
-    await storage.addAuditLog(audit);
-
-    await storage.addSystemEvent({
-      id: newId('SYS'),
-      component: 'QBite Event Ingest',
-      severity:
-        result.event.severity === 'CRITICAL'
-          ? 'ERROR'
-          : result.event.severity === 'HIGH'
-            ? 'WARNING'
-            : 'INFO',
-      message: `Accepted ${result.event.eventType} for ${result.event.service} from ${result.event.sourceId} (${result.event.authMethod}).`,
-      details: {
-        ingestId: result.event.ingestId,
-        eventId: result.event.eventId,
-        service: result.event.service,
-        severity: result.event.severity,
-        strippedPiiFieldCount: validation.data.strippedPiiFields.length,
-      },
-      createdAt: receivedAt,
-    });
+      result.duplicate ? 200 : 201,
+      { ...corsHeaders, ...buildRateLimitHeaders(callerRate) }
+    );
+  } catch (err) {
+    if (err instanceof FirestoreAdapterAuthError) {
+      return errorResponse(err.message, err.status, err.code, {
+        ...corsHeaders,
+        ...buildRateLimitHeaders(callerRate),
+      });
+    }
+    throw err;
   }
-
-  return jsonResponse(
-    {
-      ok: true,
-      accepted: result.accepted,
-      duplicate: result.duplicate,
-      ingestId: result.event.ingestId,
-      eventId: result.event.eventId,
-      sourceId: result.event.sourceId,
-      authMethod: result.event.authMethod,
-      service: result.event.service,
-      severity: result.event.severity,
-      receivedAt: result.event.receivedAt,
-      strippedPiiFields: validation.data.strippedPiiFields,
-    },
-    result.duplicate ? 200 : 201,
-    { ...corsHeaders, ...buildRateLimitHeaders(callerRate) }
-  );
 }
 
 export async function handleListQBiteEvents(
@@ -252,6 +278,13 @@ export async function handleListQBiteEvents(
 
   const rawLimit = Number(url.searchParams.get('limit') || '50');
   const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.round(rawLimit))) : 50;
-  const events = await storage.listQBiteEvents(limit);
-  return jsonResponse({ events, total: events.length }, 200, corsHeaders);
+  try {
+    const events = await storage.listQBiteEvents(limit);
+    return jsonResponse({ events, total: events.length }, 200, corsHeaders);
+  } catch (err) {
+    if (err instanceof FirestoreAdapterAuthError) {
+      return errorResponse(err.message, err.status, err.code, corsHeaders);
+    }
+    throw err;
+  }
 }

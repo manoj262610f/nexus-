@@ -37,6 +37,7 @@ import type {
   TicketPriority,
   TicketStatus,
 } from '../types/nexus';
+import { auth } from '../firebase/config';
 
 export class ApiError extends Error {
   public readonly status: number;
@@ -49,14 +50,27 @@ export class ApiError extends Error {
 }
 
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const mergedHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options?.headers as Record<string, string>) || {}),
+  };
+
+  if (!mergedHeaders.Authorization && !mergedHeaders.authorization && auth.currentUser) {
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      if (idToken) {
+        mergedHeaders.Authorization = `Bearer ${idToken}`;
+      }
+    } catch {
+      // Proceed without token if Firebase Auth token retrieval fails
+    }
+  }
+
   let res: Response;
   try {
     res = await fetch(url, {
       ...options,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(options?.headers || {}),
-      },
+      headers: mergedHeaders,
     });
   } catch (err) {
     throw new ApiError(

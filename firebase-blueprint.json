@@ -1,0 +1,629 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Non-PII operator profile stored separately from private contact attributes.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID of the operator.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Operator display name shown in the NEXUS AI console.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "description": "Server-validated role assigned to the user.",
+          "enum": ["operator", "admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document containing the verified operator email address.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching the parent user document.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified operator email address.",
+          "maxLength": 254
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last private profile sync."
+        }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Authoritative administrator grant record verified by Firestore security rules.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase UID granted administrator privileges.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified administrator email address.",
+          "maxLength": 254
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    },
+    "OperatorWorkspace": {
+      "title": "OperatorWorkspace",
+      "description": "Cloud-synced incident response workspace owned by an authenticated operator.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Workspace document ID matching the owner workspace identifier.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase UID of the workspace owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable name for the operator workspace.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "description": "Workspace lifecycle state; ARCHIVED workspaces are locked for non-admins.",
+          "enum": ["ACTIVE", "ARCHIVED"]
+        },
+        "pinnedServices": {
+          "type": "array",
+          "description": "Bounded list (max 10) of pinned QBite/NEXUS service identifiers.",
+          "maxLength": 10
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace was last updated."
+        }
+      },
+      "required": ["id", "ownerUid", "name", "status", "pinnedServices", "createdAt", "updatedAt"]
+    },
+    "WatchlistNote": {
+      "title": "WatchlistNote",
+      "description": "Incident watchlist annotation stored under an operator workspace.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Watchlist note document ID.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "workspaceId": {
+          "type": "string",
+          "description": "Parent workspace document ID.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase UID of the workspace owner and note author.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "incidentId": {
+          "type": "string",
+          "description": "Associated NEXUS incident ID (e.g. INC-QB001).",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short summary of the watchlist annotation.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "note": {
+          "type": "string",
+          "description": "Operator investigation note or handoff summary.",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "priority": {
+          "type": "string",
+          "description": "Operator triage priority tag.",
+          "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Watchlist note lifecycle state; RESOLVED notes are locked for non-admins.",
+          "enum": ["OPEN", "RESOLVED"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the watchlist note was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the watchlist note was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "workspaceId",
+        "ownerUid",
+        "incidentId",
+        "title",
+        "note",
+        "priority",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ConnectionProbe": {
+      "title": "ConnectionProbe",
+      "description": "Read-only connection verification record probed at startup.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "description": "Health check indicator.",
+          "maxLength": 32
+        }
+      },
+      "required": ["status"]
+    },
+    "NexusIncident": {
+      "title": "NexusIncident",
+      "description": "NEXUS incident record persisted in Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "category": { "type": "string", "enum": ["APPLICATION", "DATABASE", "NETWORK", "SERVER", "SECURITY", "CLOUD", "STORAGE", "OTHER"] },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "status": { "type": "string", "enum": ["OPEN", "INVESTIGATING", "AWAITING_APPROVAL", "RESOLVING", "RESOLVED", "CLOSED", "FAILED"] },
+        "affectedApplication": { "type": "string", "maxLength": 160 },
+        "affectedService": { "type": "string", "maxLength": 160 },
+        "environment": { "type": "string", "maxLength": 80 },
+        "source": { "type": "string", "maxLength": 120 },
+        "reporter": { "type": "string", "maxLength": 120 },
+        "isDemo": { "type": "boolean" },
+        "syntheticTelemetry": { "type": ["object", "null"] },
+        "acknowledgedAt": { "type": ["string", "null"], "maxLength": 64 },
+        "resolvedAt": { "type": ["string", "null"], "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "description", "category", "severity", "status", "affectedApplication", "affectedService", "environment", "source", "reporter", "isDemo", "syntheticTelemetry", "acknowledgedAt", "resolvedAt", "createdAt", "updatedAt", "serverUpdatedAt"]
+    },
+    "NexusIncidentNote": {
+      "title": "NexusIncidentNote",
+      "description": "Investigation operator note attached to an incident.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "incidentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "author": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "incidentId", "author", "content", "createdAt", "serverUpdatedAt"]
+    },
+    "NexusDiagnosticLog": {
+      "title": "NexusDiagnosticLog",
+      "description": "Raw and parsed diagnostic log bundle attached to an incident.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "incidentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sourceName": { "type": "string", "maxLength": 160 },
+        "rawContent": { "type": "string", "maxLength": 120000 },
+        "parsedEntries": { "type": "array" },
+        "analysisSummary": { "type": "object" },
+        "entryCount": { "type": "integer" },
+        "errorCount": { "type": "integer" },
+        "warningCount": { "type": "integer" },
+        "submittedBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "incidentId", "sourceName", "rawContent", "parsedEntries", "analysisSummary", "entryCount", "errorCount", "warningCount", "submittedBy", "createdAt", "serverUpdatedAt"]
+    },
+    "NexusInvestigation": {
+      "title": "NexusInvestigation",
+      "description": "9-stage AI root-cause investigation record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "incidentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "provider": { "type": "string", "enum": ["GEMINI", "DEMO_DETERMINISTIC"] },
+        "engineName": { "type": "string", "maxLength": 120 },
+        "modelName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["COMPLETED", "INSUFFICIENT_EVIDENCE", "ERROR"] },
+        "apiStatus": { "type": "string", "maxLength": 64 },
+        "apiStatusDetail": { "type": "string", "maxLength": 1000 },
+        "fallbackUsed": { "type": "boolean" },
+        "logsAnalyzedCount": { "type": "integer" },
+        "logBundlesCount": { "type": "integer" },
+        "evidenceCompleteness": { "type": "string", "enum": ["SUFFICIENT", "PARTIAL", "INSUFFICIENT"] },
+        "stages": { "type": "array" },
+        "report": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "incidentId", "provider", "engineName", "modelName", "status", "apiStatus", "apiStatusDetail", "fallbackUsed", "logsAnalyzedCount", "logBundlesCount", "evidenceCompleteness", "stages", "report", "createdAt", "serverUpdatedAt"]
+    },
+    "NexusRecoveryPlan": {
+      "title": "NexusRecoveryPlan",
+      "description": "Proposed remediation plan with SHA-256 plan hash.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "incidentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "investigationId": { "type": ["string", "null"], "maxLength": 64 },
+        "actionType": { "type": "string", "maxLength": 80 },
+        "actionName": { "type": "string", "maxLength": 160 },
+        "actionDescription": { "type": "string", "maxLength": 2000 },
+        "expectedResult": { "type": "string", "maxLength": 1000 },
+        "rationale": { "type": "string", "maxLength": 2000 },
+        "riskLevel": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "requiredPermissions": { "type": "string", "maxLength": 240 },
+        "preChecks": { "type": "array" },
+        "postChecks": { "type": "array" },
+        "steps": { "type": "array" },
+        "rollbackRecommendation": { "type": "string", "maxLength": 1000 },
+        "approvalRequired": { "type": "boolean" },
+        "planHash": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["DRAFT", "PENDING_APPROVAL", "APPROVED", "REJECTED", "EXECUTED", "SUPERSEDED"] },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "incidentId", "investigationId", "actionType", "actionName", "actionDescription", "expectedResult", "rationale", "riskLevel", "requiredPermissions", "preChecks", "postChecks", "steps", "rollbackRecommendation", "approvalRequired", "planHash", "status", "createdAt", "updatedAt", "serverUpdatedAt"]
+    },
+    "NexusApproval": {
+      "title": "NexusApproval",
+      "description": "Human-in-the-loop approval record bound to a recovery plan hash.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "incidentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recoveryPlanId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestedAction": { "type": "string", "maxLength": 240 },
+        "riskLevel": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "planHashAtRequest": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "MORE_EVIDENCE_REQUESTED", "EXPIRED"] },
+        "requestedBy": { "type": "string", "maxLength": 120 },
+        "requestedAt": { "type": "string", "maxLength": 64 },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "decidedBy": { "type": ["string", "null"], "maxLength": 120 },
+        "decisionNote": { "type": ["string", "null"], "maxLength": 1500 },
+        "decidedAt": { "type": ["string", "null"], "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "incidentId", "recoveryPlanId", "requestedAction", "riskLevel", "planHashAtRequest", "status", "requestedBy", "requestedAt", "expiresAt", "decidedBy", "decisionNote", "decidedAt", "serverUpdatedAt"]
+    },
+    "NexusExecution": {
+      "title": "NexusExecution",
+      "description": "Simulated recovery execution and verification record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "incidentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recoveryPlanId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "approvalId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actionType": { "type": "string", "maxLength": 80 },
+        "runbookId": { "type": ["string", "null"], "maxLength": 64 },
+        "simulated": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["SUCCESS", "FAILED", "PARTIAL_SUCCESS", "CANCELLED", "ROLLED_BACK"] },
+        "cancelled": { "type": "boolean" },
+        "rolledBack": { "type": "boolean" },
+        "startedAt": { "type": "string", "maxLength": 64 },
+        "completedAt": { "type": "string", "maxLength": 64 },
+        "stepResults": { "type": "array" },
+        "executionLogs": { "type": "array" },
+        "verification": { "type": "object" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "incidentId", "recoveryPlanId", "approvalId", "actionType", "runbookId", "simulated", "status", "cancelled", "rolledBack", "startedAt", "completedAt", "stepResults", "executionLogs", "verification", "serverUpdatedAt"]
+    },
+    "NexusAuditLog": {
+      "title": "NexusAuditLog",
+      "description": "Immutable operational audit log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "incidentId": { "type": ["string", "null"], "maxLength": 64 },
+        "eventType": { "type": "string", "maxLength": 80 },
+        "actor": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "metadata": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "incidentId", "eventType", "actor", "description", "metadata", "createdAt", "serverUpdatedAt"]
+    },
+    "NexusSystemEvent": {
+      "title": "NexusSystemEvent",
+      "description": "NEXUS platform health and telemetry ingestion system event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "component": { "type": "string", "maxLength": 120 },
+        "severity": { "type": "string", "enum": ["INFO", "WARNING", "ERROR"] },
+        "message": { "type": "string", "maxLength": 2000 },
+        "details": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "component", "severity", "message", "details", "createdAt", "serverUpdatedAt"]
+    },
+    "NexusEnterpriseState": {
+      "title": "NexusEnterpriseState",
+      "description": "Persistent NEXUS environment simulation and QBite integration state.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "environmentMode": { "type": "string", "enum": ["NORMAL", "INCIDENT", "RECOVERED"] },
+        "integrationMode": { "type": "string", "enum": ["SIMULATION", "REAL_QBITE"] },
+        "lastIntegrationTest": { "type": ["object", "null"] },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "environmentMode", "integrationMode", "lastIntegrationTest", "updatedAt", "serverUpdatedAt"]
+    },
+    "NexusRunbook": {
+      "title": "NexusRunbook",
+      "description": "Predefined or custom operational remediation runbook.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "category": { "type": "string", "maxLength": 64 },
+        "targetServices": { "type": "array" },
+        "triggerConditions": { "type": "array" },
+        "preconditions": { "type": "array" },
+        "diagnosticSteps": { "type": "array" },
+        "recoveryActions": { "type": "array" },
+        "actionType": { "type": "string", "maxLength": 80 },
+        "riskLevel": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "approvalPolicy": { "type": "string", "maxLength": 64 },
+        "expectedResults": { "type": "string", "maxLength": 1000 },
+        "verificationCriteria": { "type": "array" },
+        "rollbackInstructions": { "type": "string", "maxLength": 1000 },
+        "isCustom": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "description", "category", "targetServices", "triggerConditions", "preconditions", "diagnosticSteps", "recoveryActions", "actionType", "riskLevel", "approvalPolicy", "expectedResults", "verificationCriteria", "rollbackInstructions", "isCustom", "updatedAt", "serverUpdatedAt"]
+    },
+    "NexusTriageResult": {
+      "title": "NexusTriageResult",
+      "description": "Automated or operator-triggered AI triage classification record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "incidentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "detectedIssue": { "type": "string", "maxLength": 500 },
+        "category": { "type": "string", "maxLength": 64 },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "priority": { "type": "string", "enum": ["P1", "P2", "P3", "P4"] },
+        "affectedService": { "type": "string", "maxLength": 160 },
+        "businessImpact": { "type": "string", "maxLength": 1000 },
+        "confidenceScore": { "type": "integer" },
+        "evidenceSummary": { "type": "string", "maxLength": 2000 },
+        "recommendedNextAction": { "type": "string", "maxLength": 500 },
+        "recommendedRunbookId": { "type": ["string", "null"], "maxLength": 64 },
+        "provider": { "type": "string", "maxLength": 64 },
+        "autoProcessed": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "incidentId", "detectedIssue", "category", "severity", "priority", "affectedService", "businessImpact", "confidenceScore", "evidenceSummary", "recommendedNextAction", "recommendedRunbookId", "provider", "autoProcessed", "createdAt", "serverUpdatedAt"]
+    },
+    "NexusTicket": {
+      "title": "NexusTicket",
+      "description": "IT service ticket synchronized with incident lifecycle.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "incidentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 240 },
+        "description": { "type": "string", "maxLength": 4000 },
+        "category": { "type": "string", "maxLength": 64 },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "priority": { "type": "string", "enum": ["P1", "P2", "P3", "P4"] },
+        "status": { "type": "string", "enum": ["NEW", "TRIAGED", "INVESTIGATING", "AWAITING_APPROVAL", "EXECUTING", "VERIFYING", "RESOLVED", "FAILED", "REJECTED", "ESCALATED", "REOPENED"] },
+        "assignedTeam": { "type": "string", "maxLength": 120 },
+        "assignedOperator": { "type": "string", "maxLength": 120 },
+        "affectedService": { "type": "string", "maxLength": 160 },
+        "aiDiagnosis": { "type": ["string", "null"], "maxLength": 2000 },
+        "selectedRunbookId": { "type": ["string", "null"], "maxLength": 64 },
+        "selectedRunbookName": { "type": ["string", "null"], "maxLength": 180 },
+        "approvalStatus": { "type": "string", "maxLength": 64 },
+        "executionStatus": { "type": "string", "maxLength": 64 },
+        "verificationResult": { "type": ["string", "null"], "maxLength": 1000 },
+        "resolutionNotes": { "type": ["string", "null"], "maxLength": 2000 },
+        "activityHistory": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "incidentId", "title", "description", "category", "severity", "priority", "status", "assignedTeam", "assignedOperator", "affectedService", "aiDiagnosis", "selectedRunbookId", "selectedRunbookName", "approvalStatus", "executionStatus", "verificationResult", "resolutionNotes", "activityHistory", "createdAt", "updatedAt", "serverUpdatedAt"]
+    },
+    "NexusQBiteEvent": {
+      "title": "NexusQBiteEvent",
+      "description": "Sanitized QBite operational telemetry event deduplicated by SHA-256(sourceId|eventId).",
+      "type": "object",
+      "properties": {
+        "docKey": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "ingestId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sourceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authMethod": { "type": "string", "enum": ["FIREBASE_ID_TOKEN", "HMAC_SHA256"] },
+        "eventType": { "type": "string", "maxLength": 80 },
+        "service": { "type": "string", "maxLength": 120 },
+        "severity": { "type": "string", "enum": ["LOW", "MEDIUM", "HIGH", "CRITICAL"] },
+        "occurredAt": { "type": "string", "maxLength": 64 },
+        "receivedAt": { "type": "string", "maxLength": 64 },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "metrics": { "type": "object" },
+        "simulated": { "type": "boolean" },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["docKey", "ingestId", "eventId", "sourceId", "authMethod", "eventType", "service", "severity", "occurredAt", "receivedAt", "summary", "metrics", "simulated", "serverUpdatedAt"]
+    },
+    "NexusRateLimit": {
+      "title": "NexusRateLimit",
+      "description": "Transactional fixed-window rate limiter counter keyed by SHA-256 hash.",
+      "type": "object",
+      "properties": {
+        "rateKeyHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "rateKey": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "windowStartMs": { "type": "integer" },
+        "requestCount": { "type": "integer" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "serverUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rateKeyHash", "rateKey", "windowStartMs", "requestCount", "updatedAt", "serverUpdatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Non-PII operator profile documents keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII storage (`/users/{userId}/private/info`) strictly scoped to owner and admins."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminGrant" },
+      "description": "Authoritative admin registry documents keyed by Firebase Auth UID."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/OperatorWorkspace" },
+      "description": "Cloud-synced operator workspaces storing pinned services and serving as parent for watchlist notes."
+    },
+    "/workspaces/{workspaceId}/watchlist/{itemId}": {
+      "schema": { "$ref": "#/entities/WatchlistNote" },
+      "description": "Incident watchlist notes scoped under an operator workspace."
+    },
+    "/test/{docId}": {
+      "schema": { "$ref": "#/entities/ConnectionProbe" },
+      "description": "Read-only connection verification path (`/test/connection`)."
+    },
+    "/nexus_incidents/{incidentId}": {
+      "schema": { "$ref": "#/entities/NexusIncident" },
+      "description": "NEXUS operational incident documents."
+    },
+    "/nexus_incident_notes/{noteId}": {
+      "schema": { "$ref": "#/entities/NexusIncidentNote" },
+      "description": "NEXUS operator notes tied to incidents."
+    },
+    "/nexus_diagnostic_logs/{logId}": {
+      "schema": { "$ref": "#/entities/NexusDiagnosticLog" },
+      "description": "NEXUS diagnostic log bundles and parser summaries."
+    },
+    "/nexus_investigations/{investigationId}": {
+      "schema": { "$ref": "#/entities/NexusInvestigation" },
+      "description": "NEXUS 9-stage AI root-cause investigations."
+    },
+    "/nexus_recovery_plans/{planId}": {
+      "schema": { "$ref": "#/entities/NexusRecoveryPlan" },
+      "description": "NEXUS remediation recovery plans with SHA-256 verification hash."
+    },
+    "/nexus_approvals/{approvalId}": {
+      "schema": { "$ref": "#/entities/NexusApproval" },
+      "description": "NEXUS human approval gate records."
+    },
+    "/nexus_executions/{executionId}": {
+      "schema": { "$ref": "#/entities/NexusExecution" },
+      "description": "NEXUS simulated recovery execution and verification records."
+    },
+    "/nexus_audit_logs/{auditId}": {
+      "schema": { "$ref": "#/entities/NexusAuditLog" },
+      "description": "NEXUS append-only audit log records."
+    },
+    "/nexus_system_events/{eventId}": {
+      "schema": { "$ref": "#/entities/NexusSystemEvent" },
+      "description": "NEXUS system health and ingestion events."
+    },
+    "/nexus_state/{stateId}": {
+      "schema": { "$ref": "#/entities/NexusEnterpriseState" },
+      "description": "NEXUS enterprise simulation mode & integration status singleton (`default`)."
+    },
+    "/nexus_runbooks/{runbookId}": {
+      "schema": { "$ref": "#/entities/NexusRunbook" },
+      "description": "NEXUS predefined and custom operational runbooks."
+    },
+    "/nexus_triage_results/{triageId}": {
+      "schema": { "$ref": "#/entities/NexusTriageResult" },
+      "description": "NEXUS AI triage classifications."
+    },
+    "/nexus_tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/NexusTicket" },
+      "description": "NEXUS IT tickets synchronized with incidents."
+    },
+    "/nexus_qbite_events/{eventKey}": {
+      "schema": { "$ref": "#/entities/NexusQBiteEvent" },
+      "description": "Sanitized QBite operational telemetry events keyed by SHA-256(sourceId|eventId)."
+    },
+    "/nexus_rate_limits/{rateHash}": {
+      "schema": { "$ref": "#/entities/NexusRateLimit" },
+      "description": "Transactional fixed-window rate limiter buckets keyed by SHA-256(key)."
+    }
+  }
+}

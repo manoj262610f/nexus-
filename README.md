@@ -16,15 +16,15 @@ NEXUS AI is an enterprise IT operations prototype that investigates IT incidents
 6. **Human Approval Center**: Pending, Approved, and Rejected queues with server-side enforcement preventing unapproved, rejected, expired, mismatched, or duplicate execution.
 7. **Analytics & Reporting**: MTTA, MTTR, recovery outcomes, recurring services, date filtering, and CSV export.
 8. **Audit Logs**: Append-only immutable audit history across all operational and security events.
-9. **System Health**: Live checks for `/api/v1`, persistence adapter (`DEMO_ADAPTER` vs `CLOUDFLARE_D1`), Gemini configuration (`CONFIGURED` vs `NOT CONFIGURED`), and Worker runtime.
+9. **System Health**: Live checks for `/api/v1`, persistence adapter (`DEMO_ADAPTER` vs `FIRESTORE`), Gemini configuration (`CONFIGURED` vs `NOT CONFIGURED`), and Worker runtime.
 10. **Settings & Demo Controls**: Guided demonstration workflow and confirmed `Reset Demo Data` action.
 
 ---
 
 ## Architecture & Environments
 
-- **Google AI Studio Preview (`server.ts`)**: Runs an Express server on port `3000` with Vite middleware. Routes `/api/v1/*` directly into the Cloudflare Worker-compatible router (`worker/router.ts`) backed by `DemoStorageAdapter` (in-memory + `.nexus-demo-store.json`).
-- **Cloudflare Workers + D1 (`worker/index.ts`, `wrangler.jsonc`, `database/schema.sql`)**: Zero Node-only dependencies inside `worker/`. Deployable directly to Cloudflare Workers with D1 SQLite persistence and static SPA assets.
+- **Google AI Studio Preview (`server.ts`)**: Runs an Express server on port `3000` with Vite middleware. Routes `/api/v1/*` directly into the Cloudflare Worker-compatible router (`worker/router.ts`) backed by `DemoStorageAdapter` (or `FirestoreStorageAdapter` when `STORAGE_MODE=firestore`).
+- **Cloudflare Workers + Firebase Cloud Firestore (`worker/index.ts`, `wrangler.jsonc`, `firestore.rules`)**: Zero Node-only dependencies inside `worker/`. Deployable directly to Cloudflare Workers using Google Cloud Firestore (named database `ai-studio-nexus-73f06e1c-b98d-46f6-97bb-34881026e5c2`) as the sole production database, with static SPA assets.
 
 ---
 
@@ -40,15 +40,13 @@ npm run build      # Builds production frontend into dist/
 
 ---
 
-## Cloudflare Workers + D1 Deployment (Browser / Dashboard or CLI)
+## Cloudflare Workers + Cloud Firestore Deployment
 
-1. Build the static frontend: `npm run build`.
-2. Create a Cloudflare D1 database named `nexus_ai_db` in the Cloudflare Dashboard or via Wrangler:
-   `npx wrangler d1 create nexus_ai_db`
-3. Update `database_id` in `wrangler.jsonc` with your D1 database ID.
-4. Apply the SQLite schema:
-   `npx wrangler d1 execute nexus_ai_db --file=./database/schema.sql`
-5. Configure your server-side Gemini secret in Cloudflare Dashboard (**Workers & Pages → Settings → Variables and Secrets**) or CLI:
-   `npx wrangler secret put GEMINI_API_KEY`
-6. Deploy:
+1. Deploy `firestore.rules` to the NEXUS named Firestore database (`ai-studio-nexus-73f06e1c-b98d-46f6-97bb-34881026e5c2`).
+2. Build the static frontend: `npm run build`.
+3. Configure server-side secrets in Cloudflare Dashboard (**Workers & Pages → Settings → Variables and Secrets**) or CLI:
+   - `npx wrangler secret put GEMINI_API_KEY`
+   - (Optional on Blaze/IAM upgrades for server-to-server HMAC telemetry ingestion & pre-auth rate limiting): `NEXUS_FIREBASE_CLIENT_EMAIL`, `NEXUS_FIREBASE_PRIVATE_KEY`, `QBITE_EVENT_INGEST_SECRET`, `NEXUS_OPS_TOKEN`
+4. Deploy:
    `npx wrangler deploy`
+

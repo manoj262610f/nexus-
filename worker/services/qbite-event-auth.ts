@@ -158,6 +158,7 @@ export async function verifyFirebaseIdToken(
     jwksOverride?: { keys: JsonWebKeyWithKid[] };
     nowSec?: number;
     timeoutMs?: number;
+    projectIdOverride?: string;
   }
 ): Promise<QBiteAuthResult> {
   const parts = token.trim().split('.');
@@ -203,7 +204,7 @@ export async function verifyFirebaseIdToken(
     };
   }
 
-  const projectId = env.QBITE_FIREBASE_PROJECT_ID?.trim() || DEFAULT_QBITE_PROJECT_ID;
+  const projectId = opts?.projectIdOverride?.trim() || env.QBITE_FIREBASE_PROJECT_ID?.trim() || DEFAULT_QBITE_PROJECT_ID;
   const expectedIssuer = `https://securetoken.google.com/${projectId}`;
   const nowSec = opts?.nowSec ?? Math.floor(Date.now() / 1000);
 
@@ -212,7 +213,7 @@ export async function verifyFirebaseIdToken(
       authenticated: false,
       status: 401,
       code: 'INVALID_TOKEN',
-      message: 'Firebase ID token issuer or audience does not match QBite project.',
+      message: `Firebase ID token issuer or audience does not match project ${projectId}.`,
     };
   }
 

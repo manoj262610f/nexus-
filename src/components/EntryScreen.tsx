@@ -1,14 +1,31 @@
-import { ArrowRight, Building2, Play, ShieldCheck, Terminal, UtensilsCrossed } from 'lucide-react';
+import { ArrowRight, Building2, Cloud, LogIn, Play, ShieldCheck, Terminal, UtensilsCrossed } from 'lucide-react';
 import { useState } from 'react';
+import { useFirebase } from '../firebase/FirebaseProvider';
 
 interface EntryScreenProps {
-  storageMode: 'CLOUDFLARE_D1' | 'DEMO_ADAPTER';
+  storageMode: 'FIRESTORE' | 'DEMO_ADAPTER';
   geminiConfigured: boolean;
   onEnter: (operatorName: string, startMissionMode: boolean) => void;
 }
 
 export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScreenProps) {
+  const { user, authBusy, firestoreOnline, metadata, signInWithGoogle, signOutUser } = useFirebase();
   const [operatorName, setOperatorName] = useState('Alex Rivera (Demo SRE Lead)');
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const effectiveOperator = user?.displayName || operatorName;
+
+  const handleGoogleSignIn = async () => {
+    setAuthError(null);
+    try {
+      const signedIn = await signInWithGoogle();
+      if (signedIn?.displayName) {
+        setOperatorName(signedIn.displayName);
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
+    }
+  };
 
   return (
     <div className="min-h-screen bg-[#070B14] text-slate-100 flex flex-col justify-center px-6 py-12">
@@ -18,7 +35,7 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
             <ShieldCheck className="w-4 h-4" />
             <span>QBite – SVCE Smart Cafe Synthetic Simulation</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono">{storageMode === 'CLOUDFLARE_D1' ? 'D1 Persistence' : 'Simulation Mode'}</span>
+            <span className="font-mono">{storageMode === 'FIRESTORE' ? 'Cloud Firestore Persistence' : 'Simulation Mode'}</span>
           </div>
 
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white leading-tight [text-wrap:balance]">
@@ -75,21 +92,22 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
               </div>
               <h2 className="text-lg font-semibold text-white">Intelligence Command Centre</h2>
               <p className="text-xs text-slate-400 mt-1">
-                Enter an operator identity to explore the 21 enterprise operations modules or launch the guided QBite Mission Mode.
+                Sign in with Google for Firebase Cloud Sync or enter a demo operator identity to launch the 21 modules.
               </p>
             </div>
 
             <div className="space-y-4">
               <div>
                 <label htmlFor="operator-name" className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Demo Operator Identity
+                  Operator Identity
                 </label>
                 <input
                   id="operator-name"
                   type="text"
-                  value={operatorName}
+                  value={effectiveOperator}
                   onChange={(e) => setOperatorName(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-[#070B14] px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+                  disabled={Boolean(user)}
+                  className="w-full rounded-lg border border-slate-700 bg-[#070B14] px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-500 disabled:opacity-75"
                   placeholder="Enter operator name"
                 />
               </div>
@@ -100,13 +118,15 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
                   <span className="font-mono text-cyan-400">QBite – SVCE Smart Cafe</span>
                 </div>
                 <div className="flex items-center justify-between text-slate-300">
-                  <span className="text-slate-400">Live QBite Connector</span>
-                  <span className="font-mono text-amber-400">Prepared · Not Connected</span>
+                  <span className="text-slate-400">Firebase Cloud Sync</span>
+                  <span className={`font-mono ${user ? 'text-emerald-400' : firestoreOnline === false ? 'text-rose-400' : 'text-cyan-300'}`}>
+                    {user ? `Signed in (${user.email || 'Google'})` : `${metadata.projectId} · Ready`}
+                  </span>
                 </div>
                 <div className="flex items-center justify-between text-slate-300">
                   <span className="text-slate-400">Persistence Adapter</span>
                   <span className="font-mono text-slate-200">
-                    {storageMode === 'CLOUDFLARE_D1' ? 'Cloudflare D1' : 'Demo Snapshot Store'}
+                    {storageMode === 'FIRESTORE' ? 'Cloud Firestore' : 'Demo Snapshot Store'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-slate-300">
@@ -116,12 +136,44 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
                   </span>
                 </div>
               </div>
+
+              {authError && (
+                <p className="text-xs text-rose-400 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2">
+                  {authError}
+                </p>
+              )}
             </div>
 
             <div className="space-y-3 pt-1">
+              {!user ? (
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={() => void handleGoogleSignIn()}
+                  className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-sm font-medium text-cyan-200 transition-colors disabled:opacity-50"
+                >
+                  <LogIn className="w-4 h-4 text-cyan-400" />
+                  <span>{authBusy ? 'Connecting Google Account...' : 'Sign in with Google (Cloud Sync)'}</span>
+                </button>
+              ) : (
+                <div className="flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs">
+                  <span className="flex items-center gap-2 text-emerald-200 truncate">
+                    <Cloud className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{user.email}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void signOutUser()}
+                    className="text-slate-300 hover:text-white underline shrink-0 ml-2"
+                  >
+                    Sign out
+                  </button>
+                </div>
+              )}
+
               <button
                 type="button"
-                onClick={() => onEnter(operatorName.trim() || 'Alex Rivera (Demo SRE Lead)', false)}
+                onClick={() => onEnter(effectiveOperator.trim() || 'Alex Rivera (Demo SRE Lead)', false)}
                 className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-sm font-medium text-white transition-colors"
               >
                 <Terminal className="w-4 h-4" />
@@ -131,7 +183,7 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
 
               <button
                 type="button"
-                onClick={() => onEnter(operatorName.trim() || 'Alex Rivera (Demo SRE Lead)', true)}
+                onClick={() => onEnter(effectiveOperator.trim() || 'Alex Rivera (Demo SRE Lead)', true)}
                 className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 text-sm font-medium text-violet-200 transition-colors"
               >
                 <Play className="w-4 h-4 text-violet-400" />

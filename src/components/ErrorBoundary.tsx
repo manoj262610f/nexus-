@@ -5,6 +5,7 @@ interface ErrorBoundaryProps {
   children: ReactNode;
   resetKey: string;
   onReturnHome: () => void;
+  onResetError?: () => void;
 }
 
 interface ErrorBoundaryState {
@@ -44,14 +45,17 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             <div className="space-y-1">
               <span className="font-mono text-rose-400 uppercase tracking-wider">VIEW RENDERING ERROR</span>
               <h2 className="text-base font-semibold text-white">This module encountered an unexpected error</h2>
-              <p className="text-slate-300 leading-relaxed">{this.state.errorMessage}</p>
+              <p className="text-slate-300 leading-relaxed break-words">{this.state.errorMessage}</p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-800">
             <button
               type="button"
-              onClick={() => this.setState({ hasError: false, errorMessage: '' })}
+              onClick={() => {
+                this.props.onResetError?.();
+                this.setState({ hasError: false, errorMessage: '' });
+              }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-slate-200"
             >
               <RefreshCw className="w-3.5 h-3.5" />
@@ -60,6 +64,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             <button
               type="button"
               onClick={() => {
+                this.props.onResetError?.();
                 this.setState({ hasError: false, errorMessage: '' });
                 this.props.onReturnHome();
               }}

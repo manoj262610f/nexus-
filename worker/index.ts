@@ -1,30 +1,41 @@
 import { errorResponse } from './middleware/validation';
 import { handleApiRequest } from './router';
-import { D1StorageAdapter } from './services/d1-adapter';
-import { DemoStorageAdapter } from './services/demo-adapter';
+import {
+  extractBearerTokenFromRequest,
+  FirestoreStorageAdapter,
+  resolveNexusFirestoreConfig,
+} from './services/firestore-adapter';
 import type { WorkerEnv } from './types/env';
-
-let fallbackDemoAdapter: DemoStorageAdapter | null = null;
 
 export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
 
     if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
-      const requiresD1 =
-        env.ENVIRONMENT === 'production' || env.STORAGE_MODE === 'cloudflare-d1';
-
-      if (requiresD1 && !env.DB) {
+      const firestoreConfig = resolveNexusFirestoreConfig(env);
+      if (!firestoreConfig) {
         return errorResponse(
-          'Cloudflare D1 database binding (DB) is required in production. DemoStorageAdapter fallback is disabled.',
+          'Cloud Firestore configuration (NEXUS_FIREBASE_PROJECT_ID and NEXUS_FIREBASE_DATABASE_ID) is required. Legacy D1 and DemoStorageAdapter fallbacks are disabled.',
           503,
-          'D1_BINDING_MISSING'
+          'FIRESTORE_CONFIG_MISSING'
         );
       }
 
-      const storage = env.DB
-        ? new D1StorageAdapter(env.DB)
-        : (fallbackDemoAdapter ??= new DemoStorageAdapter());
+      const path = url.pathname.replace(/\/+$/, '') || '/';
+      const callerBearerToken = extractBearerTokenFromRequest(request);
+      const isQBiteEventsRoute = path === '/api/v1/qbite/events';
+      const hasServiceAccount = Boolean(
+        firestoreConfig.clientEmail && firestoreConfig.privateKey
+      );
+
+      const storage = new FirestoreStorageAdapter(firestoreConfig, env, {
+        callerBearerToken,
+        // Allow server service-account fallback ONLY on /api/v1/qbite/events (authenticated by HMAC/Firebase/OPS_TOKEN)
+        // or GET /api/v1/health when service-account credentials are explicitly provisioned.
+        // Never bypass caller authorization when a Firebase bearer token is supplied on interactive operator routes.
+        allowServiceAccountFallback: isQBiteEventsRoute || path === '/api/v1/health',
+        preferServiceAccountOnly: isQBiteEventsRoute && hasServiceAccount,
+      });
 
       return handleApiRequest(request, storage, env, 'Cloudflare Workers');
     }

@@ -5,9 +5,12 @@
 
 import {
   Bell,
+  BookmarkCheck,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Cloud,
+  LogIn,
   LogOut,
   Menu,
   Play,
@@ -16,10 +19,12 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CloudWatchlistDrawer } from './components/CloudWatchlistDrawer';
 import { EntryScreen } from './components/EntryScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MissionModeView } from './components/MissionModeView';
 import { ToastContainer, type ToastMessage } from './components/Toast';
+import { useFirebase } from './firebase/FirebaseProvider';
 import {
   ALL_NAV_ITEMS,
   NAVIGATION_SECTIONS,
@@ -52,7 +57,7 @@ import { ScenarioLabPage } from './pages/ScenarioLabPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SystemHealthPage } from './pages/SystemHealthPage';
 import { TicketsPage } from './pages/TicketsPage';
-import { nexusApi } from './services/api';
+import { ApiError, nexusApi } from './services/api';
 import type { NavNavigateOptions, NavTab } from './types/nav';
 import type {
   AuditLogRecord,
@@ -110,6 +115,7 @@ function readInitialRouteState(): {
 
 export default function App() {
   const initialRoute = useMemo(() => readInitialRouteState(), []);
+  const { user, authReady, watchlist, clearSyncError, signInWithGoogle, signOutUser } = useFirebase();
 
   const [entered, setEntered] = useState<boolean>(initialRoute.autoEnter);
   const [operatorName, setOperatorName] = useState<string>(() => {
@@ -121,6 +127,7 @@ export default function App() {
     }
   });
   const [missionModeOpen, setMissionModeOpen] = useState(false);
+  const [watchlistOpen, setWatchlistOpen] = useState(false);
 
   const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
   const [unknownRoutePath, setUnknownRoutePath] = useState<string | null>(initialRoute.unknownPath);
@@ -150,6 +157,7 @@ export default function App() {
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [tickets, setTickets] = useState<ITTicket[]>([]);
   const [loading, setLoading] = useState(true);
+  const [backendAuthError, setBackendAuthError] = useState<string | null>(null);
 
   const [globalSearch, setGlobalSearch] = useState('');
   const [searchResults, setSearchResults] = useState<Incident[]>([]);
@@ -170,30 +178,41 @@ export default function App() {
 
   const refreshShellData = useCallback(async () => {
     try {
-      const [sumRes, healthRes, entRes, auditRes, incRes, ticketRes] = await Promise.all([
+      const healthRes = await nexusApi.getHealth();
+      setHealth(healthRes);
+    } catch {
+      // Health fetch error will be surfaced by main refresh below if needed
+    }
+
+    try {
+      const [sumRes, entRes, auditRes, incRes, ticketRes] = await Promise.all([
         nexusApi.getDashboardSummary(),
-        nexusApi.getHealth(),
         nexusApi.getEnterprise(),
         nexusApi.listAuditLogs(),
         nexusApi.listIncidents(),
         nexusApi.listTickets(),
       ]);
       setSummary(sumRes);
-      setHealth(healthRes);
       setEnterprise(entRes.enterprise);
       setAuditLogs(auditRes.auditLogs);
       setIncidents(incRes.incidents);
       setTickets(ticketRes.tickets);
+      setBackendAuthError(null);
     } catch (err) {
-      pushToast('error', 'Failed to refresh platform data', err instanceof Error ? err.message : undefined);
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        setBackendAuthError(err.message);
+      } else {
+        pushToast('error', 'Failed to refresh platform data', err instanceof Error ? err.message : undefined);
+      }
     } finally {
       setLoading(false);
     }
   }, [pushToast]);
 
   useEffect(() => {
+    if (!authReady) return;
     void refreshShellData();
-  }, [refreshShellData]);
+  }, [authReady, user?.uid, refreshShellData]);
 
   useEffect(() => {
     try {
@@ -202,6 +221,12 @@ export default function App() {
       // Ignore restricted storage contexts
     }
   }, [operatorName]);
+
+  useEffect(() => {
+    if (user?.displayName) {
+      setOperatorName(user.displayName);
+    }
+  }, [user?.displayName]);
 
   // Keep document.title synchronized with the active module or 404 route
   const activeNavItem = useMemo(() => getNavItemById(activeTab), [activeTab]);
@@ -347,8 +372,11 @@ export default function App() {
     return (
       <>
         <EntryScreen
-          storageMode={summary?.storageMode || 'DEMO_ADAPTER'}
-          geminiConfigured={summary?.geminiConfigured || false}
+          storageMode={
+            summary?.storageMode ||
+            (health?.database.engine.toLowerCase().includes('firestore') ? 'FIRESTORE' : 'DEMO_ADAPTER')
+          }
+          geminiConfigured={Boolean(summary?.geminiConfigured || health?.gemini.status === 'CONFIGURED')}
           onEnter={(name, startMissionMode) => {
             setOperatorName(name);
             try {
@@ -621,6 +649,20 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => setWatchlistOpen(true)}
+              title="Open Firebase Cloud Operator Watchlist"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono whitespace-nowrap transition-colors ${
+                user
+                  ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:border-cyan-400'
+                  : 'border-slate-800 bg-[#070B14] text-slate-300 hover:border-slate-700'
+              }`}
+            >
+              {user ? <Cloud className="w-3.5 h-3.5 text-cyan-400" /> : <BookmarkCheck className="w-3.5 h-3.5 text-slate-400" />}
+              <span className="hidden xl:inline">{user ? `Watchlist (${watchlist.length})` : 'Cloud Watchlist'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => handleNavigate('health')}
               title="View System Connectivity Diagnostics"
               className={`hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono whitespace-nowrap transition-colors ${
@@ -738,7 +780,38 @@ export default function App() {
                       {op}
                     </button>
                   ))}
-                  <div className="border-t border-slate-800 pt-1 mt-1">
+                  <div className="border-t border-slate-800 pt-1 mt-1 space-y-1">
+                    {!user ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOperatorMenuOpen(false);
+                          void signInWithGoogle()
+                            .then((u) => {
+                              if (u) pushToast('success', 'Signed in with Google', u.email || undefined);
+                            })
+                            .catch((err) =>
+                              pushToast('error', 'Google sign-in failed', err instanceof Error ? err.message : undefined)
+                            );
+                        }}
+                        className="w-full text-left px-2.5 py-2 rounded-lg text-xs text-cyan-300 hover:bg-slate-800/70 flex items-center gap-2"
+                      >
+                        <LogIn className="w-3.5 h-3.5" />
+                        <span>Sign in with Google</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOperatorMenuOpen(false);
+                          void signOutUser().then(() => pushToast('info', 'Signed out of Google'));
+                        }}
+                        className="w-full text-left px-2.5 py-2 rounded-lg text-xs text-amber-300 hover:bg-slate-800/70 flex items-center gap-2"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Sign out ({user.email})</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -808,9 +881,28 @@ export default function App() {
 
         {/* Active Viewport */}
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+          {backendAuthError && (
+            <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div className="text-amber-200 space-y-0.5">
+                <p className="font-semibold text-amber-100">Cloud Firestore Operator Authorization Required</p>
+                <p className="text-amber-200/80">{backendAuthError}</p>
+              </div>
+              {!user && (
+                <button
+                  type="button"
+                  onClick={() => void signInWithGoogle()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-medium shrink-0"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Sign in with Google</span>
+                </button>
+              )}
+            </div>
+          )}
           <ErrorBoundary
-            resetKey={`${activeTab}:${unknownRoutePath || ''}`}
+            resetKey={`${activeTab}:${unknownRoutePath || ''}:${watchlistOpen}`}
             onReturnHome={() => handleNavigate('overview')}
+            onResetError={clearSyncError}
           >
             {unknownRoutePath ? (
               <NotFoundPage requestedPath={unknownRoutePath} onNavigate={(tab) => handleNavigate(tab)} />
@@ -1029,6 +1121,20 @@ export default function App() {
           onToast={pushToast}
         />
       )}
+
+      <ErrorBoundary
+        resetKey={`watchlist:${watchlistOpen}:${user?.uid || 'anon'}`}
+        onReturnHome={() => setWatchlistOpen(false)}
+        onResetError={clearSyncError}
+      >
+        <CloudWatchlistDrawer
+          open={watchlistOpen}
+          activeIncidentId={selectedIncidentId}
+          onClose={() => setWatchlistOpen(false)}
+          onSelectIncident={(incId) => handleNavigate('investigation', incId)}
+          onToast={pushToast}
+        />
+      </ErrorBoundary>
 
       <ToastContainer toasts={toasts} onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))} />
     </div>

@@ -1,7 +1,7 @@
-import { Activity, Play, PlugZap, RotateCcw, ShieldCheck, UserCheck } from 'lucide-react';
+import { Activity, Cloud, LogIn, LogOut, Play, PlugZap, RotateCcw, ShieldCheck, UserCheck } from 'lucide-react';
 import { useState } from 'react';
 import { ConfirmModal } from '../components/ConfirmModal';
-import type { ToastMessage } from '../components/Toast';
+import { useFirebase } from '../firebase/FirebaseProvider';
 import { nexusApi } from '../services/api';
 import type { HealthCheckReport } from '../types/nexus';
 import type { NavTab } from '../types/nav';
@@ -31,6 +31,7 @@ export function SettingsPage({
   onDemoResetComplete,
   onToast,
 }: SettingsPageProps) {
+  const { user, authBusy, firestoreOnline, metadata, watchlist, signInWithGoogle, signOutUser } = useFirebase();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
 
@@ -110,6 +111,75 @@ export function SettingsPage({
               </span>{' '}
               — Key stays strictly server-side.
             </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Firebase Auth & Firestore Cloud Sync */}
+      <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <Cloud className="w-4 h-4 text-cyan-400" />
+              <span>Firebase Authentication &amp; Firestore Sync</span>
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Project <span className="font-mono text-slate-300">{metadata.projectId}</span> · Database{' '}
+              <span className="font-mono text-slate-300">{metadata.firestoreDatabaseId}</span>
+            </p>
+          </div>
+          {!user ? (
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={() => {
+                void signInWithGoogle()
+                  .then((u) => {
+                    if (u) {
+                      onChangeOperator(u.displayName || u.email || operatorName);
+                      onToast('success', 'Signed in with Google', u.email || undefined);
+                    }
+                  })
+                  .catch((err) =>
+                    onToast('error', 'Google sign-in failed', err instanceof Error ? err.message : undefined)
+                  );
+              }}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white disabled:opacity-50"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>{authBusy ? 'Connecting...' : 'Sign in with Google'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={() => {
+                void signOutUser().then(() => onToast('info', 'Signed out of Google'));
+              }}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-xs text-slate-200 disabled:opacity-50"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign out ({user.email})</span>
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3.5 space-y-1">
+            <span className="text-slate-400">Connection Status</span>
+            <p className={`font-mono font-semibold ${firestoreOnline === false ? 'text-rose-400' : 'text-emerald-400'}`}>
+              {firestoreOnline === false ? 'OFFLINE / CHECK CONFIG' : 'FIRESTORE ONLINE'}
+            </p>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3.5 space-y-1">
+            <span className="text-slate-400">Auth State</span>
+            <p className={`font-mono font-semibold ${user ? 'text-cyan-400' : 'text-amber-400'}`}>
+              {user ? 'GOOGLE VERIFIED' : 'DEMO SESSION ONLY'}
+            </p>
+          </div>
+          <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3.5 space-y-1">
+            <span className="text-slate-400">Synced Watchlist Notes</span>
+            <p className="font-mono font-semibold text-white">{user ? `${watchlist.length} notes` : 'Sign in to sync'}</p>
           </div>
         </div>
       </div>
@@ -211,7 +281,7 @@ export function SettingsPage({
           <span>Active Security &amp; Operational Safeguards</span>
         </div>
         <ul className="space-y-1.5 text-slate-300 list-disc pl-5">
-          <li>Real QBite and Firebase integrations remain disconnected; all actions execute strictly in simulation.</li>
+          <li>NEXUS Firebase Auth &amp; Cloud Watchlist use an isolated database; live QBite production mutations remain disabled and simulated.</li>
           <li>Diagnostic logs are quarantined inside untrusted telemetry delimiters to mitigate prompt injection.</li>
           <li>Server-side authorization validates approval status, expiration, and SHA-256 plan hash integrity.</li>
           <li>Duplicate execution prevention blocks re-running an already executed recovery plan.</li>

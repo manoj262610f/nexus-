@@ -6,6 +6,11 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { handleApiRequest } from './worker/router';
 import { DemoStorageAdapter } from './worker/services/demo-adapter';
+import {
+  extractBearerTokenFromRequest,
+  FirestoreStorageAdapter,
+  resolveNexusFirestoreConfig,
+} from './worker/services/firestore-adapter';
 import { SEED_VERSION, type SeedBundle } from './worker/services/seed';
 import type { WorkerEnv } from './worker/types/env';
 
@@ -73,8 +78,10 @@ export async function createServerApp(httpServer?: http.Server) {
   const app = express();
   app.set('trust proxy', true);
 
-  const storage = createPreviewStorage();
-  await storage.ensureInitialized();
+  const previewStorage = createPreviewStorage();
+  if (process.env.STORAGE_MODE !== 'firestore') {
+    await previewStorage.ensureInitialized();
+  }
 
   // Read raw request body for Web-Standard Request adapter
   app.use('/api/v1', express.raw({ type: '*/*', limit: '1mb' }));
@@ -104,7 +111,11 @@ export async function createServerApp(httpServer?: http.Server) {
       GEMINI_API_KEY: process.env.GEMINI_API_KEY,
       GEMINI_MODEL: process.env.GEMINI_MODEL || 'gemini-4-hydrogen',
       ENVIRONMENT: isProductionBuildMode() ? 'aistudio-preview' : 'aistudio-development',
-      STORAGE_MODE: 'demo-adapter',
+      STORAGE_MODE: process.env.STORAGE_MODE || 'demo-adapter',
+      NEXUS_FIREBASE_PROJECT_ID: process.env.NEXUS_FIREBASE_PROJECT_ID,
+      NEXUS_FIREBASE_DATABASE_ID: process.env.NEXUS_FIREBASE_DATABASE_ID,
+      NEXUS_FIREBASE_CLIENT_EMAIL: process.env.NEXUS_FIREBASE_CLIENT_EMAIL,
+      NEXUS_FIREBASE_PRIVATE_KEY: process.env.NEXUS_FIREBASE_PRIVATE_KEY,
       QBITE_API_BASE_URL: process.env.QBITE_API_BASE_URL,
       QBITE_FIREBASE_PROJECT_ID: process.env.QBITE_FIREBASE_PROJECT_ID,
       QBITE_FIREBASE_DATABASE_ID: process.env.QBITE_FIREBASE_DATABASE_ID,
@@ -118,7 +129,25 @@ export async function createServerApp(httpServer?: http.Server) {
       QBITE_RATE_LIMIT_USER_MAX: process.env.QBITE_RATE_LIMIT_USER_MAX,
     };
 
-    const webResponse = await handleApiRequest(webRequest, storage, workerEnv, 'Node/Express Preview Adapter');
+    const firestoreCfg =
+      workerEnv.STORAGE_MODE === 'firestore' ? resolveNexusFirestoreConfig(workerEnv) : null;
+    const reqPath = new URL(targetUrl).pathname.replace(/\/+$/, '') || '/';
+    const isQBiteEventsRoute = reqPath === '/api/v1/qbite/events';
+    const requestStorage = firestoreCfg
+      ? new FirestoreStorageAdapter(firestoreCfg, workerEnv, {
+          callerBearerToken: extractBearerTokenFromRequest(webRequest),
+          allowServiceAccountFallback: isQBiteEventsRoute || reqPath === '/api/v1/health',
+          preferServiceAccountOnly:
+            isQBiteEventsRoute && Boolean(firestoreCfg.clientEmail && firestoreCfg.privateKey),
+        })
+      : previewStorage;
+
+    const webResponse = await handleApiRequest(
+      webRequest,
+      requestStorage,
+      workerEnv,
+      'Node/Express Preview Adapter'
+    );
 
     res.status(webResponse.status);
     webResponse.headers.forEach((value, key) => {

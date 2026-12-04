@@ -1,0 +1,921 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default-Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Shared Security & Identity Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isShortId(id, maxLen) {
+      return id is string && id.size() >= 1 && id.size() <= maxLen && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSha256Hex(id) {
+      return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}$');
+    }
+
+    function isOptionalString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'manojreddy8022@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    // 3. Entity Validation Blueprints (Zero resource/diff usage inside validators)
+    function isValidUserPublicProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.role is string && data.role in ['operator', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminGrant(data) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.grantedAt is timestamp;
+    }
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'name', 'status', 'pinnedServices', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerUid', 'name', 'status', 'pinnedServices', 'createdAt', 'updatedAt'])
+        && isShortId(data.id, 64)
+        && isValidId(data.ownerUid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.status is string && data.status in ['ACTIVE', 'ARCHIVED']
+        && data.pinnedServices is list
+        && data.pinnedServices.size() <= 10
+        && (data.pinnedServices.size() == 0 || (data.pinnedServices[0] is string && data.pinnedServices[0].size() >= 1 && data.pinnedServices[0].size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWatchlistNote(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'ownerUid', 'incidentId', 'title', 'note', 'priority', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'workspaceId', 'ownerUid', 'incidentId', 'title', 'note', 'priority', 'status', 'createdAt', 'updatedAt'])
+        && isShortId(data.id, 64)
+        && isShortId(data.workspaceId, 64)
+        && isValidId(data.ownerUid)
+        && isShortId(data.incidentId, 40)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.note is string && data.note.size() >= 1 && data.note.size() <= 1000
+        && data.priority is string && data.priority in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
+        && data.status is string && data.status in ['OPEN', 'RESOLVED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // NEXUS Backend Entity Validators
+    function isValidNexusIncident(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'description', 'category', 'severity', 'status',
+          'affectedApplication', 'affectedService', 'environment', 'source', 'reporter',
+          'isDemo', 'syntheticTelemetry', 'acknowledgedAt', 'resolvedAt', 'createdAt', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'description', 'category', 'severity', 'status',
+          'affectedApplication', 'affectedService', 'environment', 'source', 'reporter',
+          'isDemo', 'syntheticTelemetry', 'acknowledgedAt', 'resolvedAt', 'createdAt', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && isShortId(data.id, 64)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 4000
+        && data.category is string && data.category in ['APPLICATION', 'DATABASE', 'NETWORK', 'SERVER', 'SECURITY', 'CLOUD', 'STORAGE', 'OTHER']
+        && data.severity is string && data.severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
+        && data.status is string && data.status in ['OPEN', 'INVESTIGATING', 'AWAITING_APPROVAL', 'RESOLVING', 'RESOLVED', 'CLOSED', 'FAILED']
+        && data.affectedApplication is string && data.affectedApplication.size() <= 160
+        && data.affectedService is string && data.affectedService.size() <= 160
+        && data.environment is string && data.environment.size() <= 80
+        && data.source is string && data.source.size() <= 120
+        && data.reporter is string && data.reporter.size() <= 120
+        && data.isDemo is bool
+        && (data.syntheticTelemetry == null || data.syntheticTelemetry is map)
+        && isOptionalString(data.acknowledgedAt, 64)
+        && isOptionalString(data.resolvedAt, 64)
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidNexusIncidentNote(data) {
+      return data.keys().hasAll(['id', 'incidentId', 'author', 'content', 'createdAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'incidentId', 'author', 'content', 'createdAt', 'serverUpdatedAt'])
+        && isShortId(data.id, 64)
+        && isShortId(data.incidentId, 64)
+        && data.author is string && data.author.size() >= 1 && data.author.size() <= 120
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidNexusDiagnosticLog(data) {
+      return data.keys().hasAll([
+          'id', 'incidentId', 'sourceName', 'rawContent', 'parsedEntries', 'analysisSummary',
+          'entryCount', 'errorCount', 'warningCount', 'submittedBy', 'createdAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'incidentId', 'sourceName', 'rawContent', 'parsedEntries', 'analysisSummary',
+          'entryCount', 'errorCount', 'warningCount', 'submittedBy', 'createdAt', 'serverUpdatedAt'
+        ])
+        && isShortId(data.id, 64)
+        && isShortId(data.incidentId, 64)
+        && data.sourceName is string && data.sourceName.size() <= 160
+        && data.rawContent is string && data.rawContent.size() <= 120000
+        && data.parsedEntries is list
+        && data.analysisSummary is map
+        && data.entryCount is int && data.entryCount >= 0
+        && data.errorCount is int && data.errorCount >= 0
+        && data.warningCount is int && data.warningCount >= 0
+        && data.submittedBy is string && data.submittedBy.size() <= 120
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidNexusInvestigation(data) {
+      return data.keys().hasAll([
+          'id', 'incidentId', 'provider', 'engineName', 'modelName', 'status',
+          'apiStatus', 'apiStatusDetail', 'fallbackUsed', 'logsAnalyzedCount',
+          'logBundlesCount', 'evidenceCompleteness', 'stages', 'report', 'createdAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'incidentId', 'provider', 'engineName', 'modelName', 'status',
+          'apiStatus', 'apiStatusDetail', 'fallbackUsed', 'logsAnalyzedCount',
+          'logBundlesCount', 'evidenceCompleteness', 'stages', 'report', 'createdAt', 'serverUpdatedAt'
+        ])
+        && isShortId(data.id, 64)
+        && isShortId(data.incidentId, 64)
+        && data.provider is string && data.provider in ['GEMINI', 'DEMO_DETERMINISTIC']
+        && data.engineName is string && data.engineName.size() <= 120
+        && data.modelName is string && data.modelName.size() <= 120
+        && data.status is string && data.status in ['COMPLETED', 'INSUFFICIENT_EVIDENCE', 'ERROR']
+        && data.apiStatus is string && data.apiStatus.size() <= 64
+        && data.apiStatusDetail is string && data.apiStatusDetail.size() <= 1000
+        && data.fallbackUsed is bool
+        && data.logsAnalyzedCount is int
+        && data.logBundlesCount is int
+        && data.evidenceCompleteness is string && data.evidenceCompleteness in ['SUFFICIENT', 'PARTIAL', 'INSUFFICIENT']
+        && data.stages is list
+        && data.report is map
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidNexusRecoveryPlan(data) {
+      return data.keys().hasAll([
+          'id', 'incidentId', 'investigationId', 'actionType', 'actionName', 'actionDescription',
+          'expectedResult', 'rationale', 'riskLevel', 'requiredPermissions', 'preChecks',
+          'postChecks', 'steps', 'rollbackRecommendation', 'approvalRequired', 'planHash',
+          'status', 'createdAt', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'incidentId', 'investigationId', 'actionType', 'actionName', 'actionDescription',
+          'expectedResult', 'rationale', 'riskLevel', 'requiredPermissions', 'preChecks',
+          'postChecks', 'steps', 'rollbackRecommendation', 'approvalRequired', 'planHash',
+          'status', 'createdAt', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && isShortId(data.id, 64)
+        && isShortId(data.incidentId, 64)
+        && isOptionalString(data.investigationId, 64)
+        && data.actionType is string && data.actionType.size() <= 80
+        && data.actionName is string && data.actionName.size() <= 160
+        && data.actionDescription is string && data.actionDescription.size() <= 2000
+        && data.expectedResult is string && data.expectedResult.size() <= 1000
+        && data.rationale is string && data.rationale.size() <= 2000
+        && data.riskLevel is string && data.riskLevel in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
+        && data.requiredPermissions is string && data.requiredPermissions.size() <= 240
+        && data.preChecks is list
+        && data.postChecks is list
+        && data.steps is list
+        && data.rollbackRecommendation is string && data.rollbackRecommendation.size() <= 1000
+        && data.approvalRequired is bool
+        && data.planHash is string && data.planHash.size() <= 128
+        && data.status is string && data.status in ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'EXECUTED', 'SUPERSEDED']
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidNexusApproval(data) {
+      return data.keys().hasAll([
+          'id', 'incidentId', 'recoveryPlanId', 'requestedAction', 'riskLevel',
+          'planHashAtRequest', 'status', 'requestedBy', 'requestedAt', 'expiresAt',
+          'decidedBy', 'decisionNote', 'decidedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'incidentId', 'recoveryPlanId', 'requestedAction', 'riskLevel',
+          'planHashAtRequest', 'status', 'requestedBy', 'requestedAt', 'expiresAt',
+          'decidedBy', 'decisionNote', 'decidedAt', 'serverUpdatedAt'
+        ])
+        && isShortId(data.id, 64)
+        && isShortId(data.incidentId, 64)
+        && isShortId(data.recoveryPlanId, 64)
+        && data.requestedAction is string && data.requestedAction.size() <= 240
+        && data.riskLevel is string && data.riskLevel in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
+        && data.planHashAtRequest is string && data.planHashAtRequest.size() <= 128
+        && data.status is string && data.status in ['PENDING', 'APPROVED', 'REJECTED', 'MORE_EVIDENCE_REQUESTED', 'EXPIRED']
+        && data.requestedBy is string && data.requestedBy.size() <= 120
+        && data.requestedAt is string && data.requestedAt.size() <= 64
+        && data.expiresAt is string && data.expiresAt.size() <= 64
+        && isOptionalString(data.decidedBy, 120)
+        && isOptionalString(data.decisionNote, 1500)
+        && isOptionalString(data.decidedAt, 64)
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidNexusExecution(data) {
+      return data.keys().hasAll([
+          'id', 'incidentId', 'recoveryPlanId', 'approvalId', 'actionType', 'runbookId',
+          'simulated', 'status', 'cancelled', 'rolledBack', 'startedAt', 'completedAt',
+          'stepResults', 'executionLogs', 'verification', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'incidentId', 'recoveryPlanId', 'approvalId', 'actionType', 'runbookId',
+          'simulated', 'status', 'cancelled', 'rolledBack', 'startedAt', 'completedAt',
+          'stepResults', 'executionLogs', 'verification', 'serverUpdatedAt'
+        ])
+        && isShortId(data.id, 64)
+        && isShortId(data.incidentId, 64)
+        && isShortId(data.recoveryPlanId, 64)
+        && isShortId(data.approvalId, 64)
+        && data.actionType is string && data.actionType.size() <= 80
+        && isOptionalString(data.runbookId, 64)
+        && data.simulated == true
+        && data.status is string && data.status in ['SUCCESS', 'FAILED', 'PARTIAL_SUCCESS', 'CANCELLED', 'ROLLED_BACK']
+        && data.cancelled is bool
+        && data.rolledBack is bool
+        && data.startedAt is string && data.startedAt.size() <= 64
+        && data.completedAt is string && data.completedAt.size() <= 64
+        && data.stepResults is list
+        && data.executionLogs is list
+        && data.verification is map
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidNexusAuditLog(data) {
+      return data.keys().hasAll(['id', 'incidentId', 'eventType', 'actor', 'description', 'metadata', 'createdAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'incidentId', 'eventType', 'actor', 'description', 'metadata', 'createdAt', 'serverUpdatedAt'])
+        && isShortId(data.id, 64)
+        && isOptionalString(data.incidentId, 64)
+        && data.eventType is string && data.eventType.size() <= 80
+        && data.actor is string && data.actor.size() <= 120
+        && data.description is string && data.description.size() <= 2000
+        && data.metadata is map
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidNexusSystemEvent(data) {
+      return data.keys().hasAll(['id', 'component', 'severity', 'message', 'details', 'createdAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'component', 'severity', 'message', 'details', 'createdAt', 'serverUpdatedAt'])
+        && isShortId(data.id, 64)
+        && data.component is string && data.component.size() <= 120
+        && data.severity is string && data.severity in ['INFO', 'WARNING', 'ERROR']
+        && data.message is string && data.message.size() <= 2000
+        && data.details is map
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidNexusState(data) {
+      return data.keys().hasAll(['id', 'environmentMode', 'integrationMode', 'lastIntegrationTest', 'updatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['id', 'environmentMode', 'integrationMode', 'lastIntegrationTest', 'updatedAt', 'serverUpdatedAt'])
+        && data.id == 'default'
+        && data.environmentMode is string && data.environmentMode in ['NORMAL', 'INCIDENT', 'RECOVERED']
+        && data.integrationMode is string && data.integrationMode in ['SIMULATION', 'REAL_QBITE']
+        && (data.lastIntegrationTest == null || data.lastIntegrationTest is map)
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidNexusRunbook(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'description', 'category', 'targetServices', 'triggerConditions',
+          'preconditions', 'diagnosticSteps', 'recoveryActions', 'actionType', 'riskLevel',
+          'approvalPolicy', 'expectedResults', 'verificationCriteria', 'rollbackInstructions',
+          'isCustom', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'description', 'category', 'targetServices', 'triggerConditions',
+          'preconditions', 'diagnosticSteps', 'recoveryActions', 'actionType', 'riskLevel',
+          'approvalPolicy', 'expectedResults', 'verificationCriteria', 'rollbackInstructions',
+          'isCustom', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && isShortId(data.id, 64)
+        && data.name is string && data.name.size() <= 180
+        && data.description is string && data.description.size() <= 2000
+        && data.category is string && data.category.size() <= 64
+        && data.targetServices is list
+        && data.triggerConditions is list
+        && data.preconditions is list
+        && data.diagnosticSteps is list
+        && data.recoveryActions is list
+        && data.actionType is string && data.actionType.size() <= 80
+        && data.riskLevel is string && data.riskLevel in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
+        && data.approvalPolicy is string && data.approvalPolicy.size() <= 64
+        && data.expectedResults is string && data.expectedResults.size() <= 1000
+        && data.verificationCriteria is list
+        && data.rollbackInstructions is string && data.rollbackInstructions.size() <= 1000
+        && data.isCustom is bool
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidNexusTriageResult(data) {
+      return data.keys().hasAll([
+          'id', 'incidentId', 'detectedIssue', 'category', 'severity', 'priority',
+          'affectedService', 'businessImpact', 'confidenceScore', 'evidenceSummary',
+          'recommendedNextAction', 'recommendedRunbookId', 'provider', 'autoProcessed',
+          'createdAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'incidentId', 'detectedIssue', 'category', 'severity', 'priority',
+          'affectedService', 'businessImpact', 'confidenceScore', 'evidenceSummary',
+          'recommendedNextAction', 'recommendedRunbookId', 'provider', 'autoProcessed',
+          'createdAt', 'serverUpdatedAt'
+        ])
+        && isShortId(data.id, 64)
+        && isShortId(data.incidentId, 64)
+        && data.detectedIssue is string && data.detectedIssue.size() <= 500
+        && data.category is string && data.category.size() <= 64
+        && data.severity is string && data.severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
+        && data.priority is string && data.priority in ['P1', 'P2', 'P3', 'P4']
+        && data.affectedService is string && data.affectedService.size() <= 160
+        && data.businessImpact is string && data.businessImpact.size() <= 1000
+        && data.confidenceScore is int && data.confidenceScore >= 0 && data.confidenceScore <= 100
+        && data.evidenceSummary is string && data.evidenceSummary.size() <= 2000
+        && data.recommendedNextAction is string && data.recommendedNextAction.size() <= 500
+        && isOptionalString(data.recommendedRunbookId, 64)
+        && data.provider is string && data.provider.size() <= 64
+        && data.autoProcessed is bool
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidNexusTicket(data) {
+      return data.keys().hasAll([
+          'id', 'incidentId', 'title', 'description', 'category', 'severity', 'priority',
+          'status', 'assignedTeam', 'assignedOperator', 'affectedService', 'aiDiagnosis',
+          'selectedRunbookId', 'selectedRunbookName', 'approvalStatus', 'executionStatus',
+          'verificationResult', 'resolutionNotes', 'activityHistory', 'createdAt', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'incidentId', 'title', 'description', 'category', 'severity', 'priority',
+          'status', 'assignedTeam', 'assignedOperator', 'affectedService', 'aiDiagnosis',
+          'selectedRunbookId', 'selectedRunbookName', 'approvalStatus', 'executionStatus',
+          'verificationResult', 'resolutionNotes', 'activityHistory', 'createdAt', 'updatedAt', 'serverUpdatedAt'
+        ])
+        && isShortId(data.id, 64)
+        && isShortId(data.incidentId, 64)
+        && data.title is string && data.title.size() <= 240
+        && data.description is string && data.description.size() <= 4000
+        && data.category is string && data.category.size() <= 64
+        && data.severity is string && data.severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
+        && data.priority is string && data.priority in ['P1', 'P2', 'P3', 'P4']
+        && data.status is string && data.status in ['NEW', 'TRIAGED', 'INVESTIGATING', 'AWAITING_APPROVAL', 'EXECUTING', 'VERIFYING', 'RESOLVED', 'FAILED', 'REJECTED', 'ESCALATED', 'REOPENED']
+        && data.assignedTeam is string && data.assignedTeam.size() <= 120
+        && data.assignedOperator is string && data.assignedOperator.size() <= 120
+        && data.affectedService is string && data.affectedService.size() <= 160
+        && isOptionalString(data.aiDiagnosis, 2000)
+        && isOptionalString(data.selectedRunbookId, 64)
+        && isOptionalString(data.selectedRunbookName, 180)
+        && data.approvalStatus is string && data.approvalStatus.size() <= 64
+        && data.executionStatus is string && data.executionStatus.size() <= 64
+        && isOptionalString(data.verificationResult, 1000)
+        && isOptionalString(data.resolutionNotes, 2000)
+        && data.activityHistory is list
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidNexusQBiteEvent(data) {
+      return data.keys().hasAll([
+          'docKey', 'ingestId', 'eventId', 'sourceId', 'authMethod', 'eventType',
+          'service', 'severity', 'occurredAt', 'receivedAt', 'summary', 'metrics', 'simulated', 'serverUpdatedAt'
+        ])
+        && data.keys().hasOnly([
+          'docKey', 'ingestId', 'eventId', 'sourceId', 'authMethod', 'eventType',
+          'service', 'severity', 'occurredAt', 'receivedAt', 'summary', 'metrics', 'simulated', 'serverUpdatedAt'
+        ])
+        && isSha256Hex(data.docKey)
+        && isShortId(data.ingestId, 64)
+        && data.eventId is string && data.eventId.size() >= 1 && data.eventId.size() <= 128
+        && data.sourceId is string && data.sourceId.size() >= 1 && data.sourceId.size() <= 128
+        && data.authMethod is string && data.authMethod in ['FIREBASE_ID_TOKEN', 'HMAC_SHA256']
+        && data.eventType is string && data.eventType.size() <= 80
+        && data['service'] is string && data['service'].size() <= 120
+        && data.severity is string && data.severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
+        && data.occurredAt is string && data.occurredAt.size() <= 64
+        && data.receivedAt is string && data.receivedAt.size() <= 64
+        && data.summary is string && data.summary.size() <= 1000
+        && data.metrics is map
+        && data.simulated == false
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    function isValidNexusRateLimit(data) {
+      return data.keys().hasAll(['rateKeyHash', 'rateKey', 'windowStartMs', 'requestCount', 'updatedAt', 'serverUpdatedAt'])
+        && data.keys().hasOnly(['rateKeyHash', 'rateKey', 'windowStartMs', 'requestCount', 'updatedAt', 'serverUpdatedAt'])
+        && isSha256Hex(data.rateKeyHash)
+        && data.rateKey is string && data.rateKey.size() >= 1 && data.rateKey.size() <= 200
+        && data.windowStartMs is int && data.windowStartMs >= 0
+        && data.requestCount is int && data.requestCount >= 1
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.serverUpdatedAt is timestamp;
+    }
+
+    // 4. Master Gate & Action Helpers
+    function isWorkspaceOwner(workspaceId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+        && get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isWorkspaceActiveOwner(workspaceId) {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/workspaces/$(workspaceId))
+        && get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid
+        && get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.status == 'ACTIVE';
+    }
+
+    function isUserProfileRenameAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+        && incoming().role == existing().role;
+    }
+
+    function isWorkspaceEditAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['name', 'pinnedServices', 'updatedAt'])
+        && incoming().status == existing().status;
+    }
+
+    function isWorkspaceArchiveAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && existing().status == 'ACTIVE'
+        && incoming().status == 'ARCHIVED';
+    }
+
+    function isWatchlistEditAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['title', 'note', 'priority', 'updatedAt'])
+        && incoming().status == existing().status;
+    }
+
+    function isWatchlistResolveAction() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && existing().status == 'OPEN'
+        && incoming().status == 'RESOLVED';
+    }
+
+    // 5. Client & Workspace Collection Rules
+
+    // Public/non-PII operator profiles
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isBootstrappedAdmin());
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserPublicProfile(incoming())
+        && incoming().uid == userId
+        && incoming().uid == request.auth.uid
+        && (incoming().role == 'operator' || isAdmin())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidUserPublicProfile(incoming())
+        && isVerifiedUser()
+        && isValidId(userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(userId) && isUserProfileRenameAction())
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && isAdmin();
+
+      // Split Collection: Isolated PII (/users/{userId}/private/info)
+      match /private/{docId} {
+        allow get: if isSignedIn() && isValidId(userId) && docId == 'info' && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isBootstrappedAdmin());
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && docId == 'info'
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == userId
+          && incoming().uid == request.auth.uid
+          && incoming().email == request.auth.token.email
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidUserPrivateInfo(incoming())
+          && isVerifiedUser()
+          && isValidId(userId)
+          && docId == 'info'
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (isOwner(userId)
+              && incoming().email == request.auth.token.email
+              && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']))
+          );
+
+        allow delete: if isVerifiedUser() && isValidId(userId) && docId == 'info' && isAdmin();
+      }
+    }
+
+    // Authoritative administrator registry
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(adminUid)
+        && isValidAdminGrant(incoming())
+        && incoming().uid == adminUid
+        && incoming().grantedAt == request.time
+        && (isBootstrappedAdmin() || isAdmin());
+
+      allow update: if isValidAdminGrant(incoming())
+        && isVerifiedUser()
+        && isValidId(adminUid)
+        && incoming().uid == existing().uid
+        && incoming().grantedAt == existing().grantedAt
+        && (isBootstrappedAdmin() || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email']);
+
+      allow delete: if isVerifiedUser() && isValidId(adminUid) && (isBootstrappedAdmin() || isAdmin());
+    }
+
+    // Operator workspaces (Parent Master Resource)
+    match /workspaces/{workspaceId} {
+      allow get: if isSignedIn()
+        && isShortId(workspaceId, 64)
+        && (existing().ownerUid == request.auth.uid || isAdmin());
+
+      allow list: if isSignedIn()
+        && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin());
+
+      allow create: if isVerifiedUser()
+        && isShortId(workspaceId, 64)
+        && isValidWorkspace(incoming())
+        && incoming().id == workspaceId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().status == 'ACTIVE'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidWorkspace(incoming())
+        && isVerifiedUser()
+        && isShortId(workspaceId, 64)
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().ownerUid == request.auth.uid
+            && existing().status != 'ARCHIVED'
+            && (isWorkspaceEditAction() || isWorkspaceArchiveAction()))
+        );
+
+      allow delete: if isVerifiedUser()
+        && isShortId(workspaceId, 64)
+        && (existing().ownerUid == request.auth.uid || isAdmin());
+
+      // Subcollection: Incident watchlist notes (Master Gate via parent workspace get())
+      match /watchlist/{itemId} {
+        allow get: if isSignedIn()
+          && isShortId(workspaceId, 64)
+          && isShortId(itemId, 64)
+          && (isWorkspaceOwner(workspaceId) || isAdmin());
+
+        allow list: if isSignedIn()
+          && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin());
+
+        allow create: if isVerifiedUser()
+          && isShortId(workspaceId, 64)
+          && isShortId(itemId, 64)
+          && isValidWatchlistNote(incoming())
+          && incoming().id == itemId
+          && incoming().workspaceId == workspaceId
+          && incoming().ownerUid == request.auth.uid
+          && incoming().status == 'OPEN'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isWorkspaceActiveOwner(workspaceId);
+
+        allow update: if isValidWatchlistNote(incoming())
+          && isVerifiedUser()
+          && isShortId(workspaceId, 64)
+          && isShortId(itemId, 64)
+          && incoming().id == existing().id
+          && incoming().workspaceId == existing().workspaceId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (isWorkspaceActiveOwner(workspaceId)
+              && existing().ownerUid == request.auth.uid
+              && existing().status != 'RESOLVED'
+              && (isWatchlistEditAction() || isWatchlistResolveAction()))
+          );
+
+        allow delete: if isVerifiedUser()
+          && isShortId(workspaceId, 64)
+          && isShortId(itemId, 64)
+          && (isWorkspaceOwner(workspaceId) || isAdmin());
+      }
+    }
+
+    // Read-only startup connection probe
+    match /test/{docId} {
+      allow get: if isSignedIn() && docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // 6. NEXUS Backend Operations Collections (Strict Admin-Only + Schema + Server Time)
+    // Note: allow list uses isBootstrappedAdmin() (pure JWT claim check, zero exists() reads).
+
+    match /nexus_incidents/{incidentId} {
+      allow get: if isShortId(incidentId, 64) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isShortId(incidentId, 64)
+        && isAdmin()
+        && isValidNexusIncident(incoming())
+        && incoming().id == incidentId
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidNexusIncident(incoming())
+        && isShortId(incidentId, 64)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().serverUpdatedAt == request.time;
+      allow delete: if isShortId(incidentId, 64) && isAdmin();
+    }
+
+    match /nexus_incident_notes/{noteId} {
+      allow get: if isShortId(noteId, 64) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isShortId(noteId, 64)
+        && isAdmin()
+        && isValidNexusIncidentNote(incoming())
+        && incoming().id == noteId
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidNexusIncidentNote(incoming())
+        && isShortId(noteId, 64)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().serverUpdatedAt == request.time;
+      allow delete: if isShortId(noteId, 64) && isAdmin();
+    }
+
+    match /nexus_diagnostic_logs/{logId} {
+      allow get: if isShortId(logId, 64) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isShortId(logId, 64)
+        && isAdmin()
+        && isValidNexusDiagnosticLog(incoming())
+        && incoming().id == logId
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidNexusDiagnosticLog(incoming())
+        && isShortId(logId, 64)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().serverUpdatedAt == request.time;
+      allow delete: if isShortId(logId, 64) && isAdmin();
+    }
+
+    match /nexus_investigations/{investigationId} {
+      allow get: if isShortId(investigationId, 64) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isShortId(investigationId, 64)
+        && isAdmin()
+        && isValidNexusInvestigation(incoming())
+        && incoming().id == investigationId
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidNexusInvestigation(incoming())
+        && isShortId(investigationId, 64)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().serverUpdatedAt == request.time;
+      allow delete: if isShortId(investigationId, 64) && isAdmin();
+    }
+
+    match /nexus_recovery_plans/{planId} {
+      allow get: if isShortId(planId, 64) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isShortId(planId, 64)
+        && isAdmin()
+        && isValidNexusRecoveryPlan(incoming())
+        && incoming().id == planId
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidNexusRecoveryPlan(incoming())
+        && isShortId(planId, 64)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().serverUpdatedAt == request.time;
+      allow delete: if isShortId(planId, 64) && isAdmin();
+    }
+
+    match /nexus_approvals/{approvalId} {
+      allow get: if isShortId(approvalId, 64) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isShortId(approvalId, 64)
+        && isAdmin()
+        && isValidNexusApproval(incoming())
+        && incoming().id == approvalId
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidNexusApproval(incoming())
+        && isShortId(approvalId, 64)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().serverUpdatedAt == request.time;
+      allow delete: if isShortId(approvalId, 64) && isAdmin();
+    }
+
+    match /nexus_executions/{executionId} {
+      allow get: if isShortId(executionId, 64) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isShortId(executionId, 64)
+        && isAdmin()
+        && isValidNexusExecution(incoming())
+        && incoming().id == executionId
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidNexusExecution(incoming())
+        && isShortId(executionId, 64)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().serverUpdatedAt == request.time;
+      allow delete: if isShortId(executionId, 64) && isAdmin();
+    }
+
+    match /nexus_audit_logs/{auditId} {
+      allow get: if isShortId(auditId, 64) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isShortId(auditId, 64)
+        && isAdmin()
+        && isValidNexusAuditLog(incoming())
+        && incoming().id == auditId
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidNexusAuditLog(incoming())
+        && isShortId(auditId, 64)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().serverUpdatedAt == request.time;
+      allow delete: if isShortId(auditId, 64) && isAdmin();
+    }
+
+    match /nexus_system_events/{eventId} {
+      allow get: if isShortId(eventId, 64) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isShortId(eventId, 64)
+        && isAdmin()
+        && isValidNexusSystemEvent(incoming())
+        && incoming().id == eventId
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidNexusSystemEvent(incoming())
+        && isShortId(eventId, 64)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().serverUpdatedAt == request.time;
+      allow delete: if isShortId(eventId, 64) && isAdmin();
+    }
+
+    match /nexus_state/{stateId} {
+      allow get: if stateId == 'default' && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if stateId == 'default'
+        && isAdmin()
+        && isValidNexusState(incoming())
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidNexusState(incoming())
+        && stateId == 'default'
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().serverUpdatedAt == request.time;
+      allow delete: if stateId == 'default' && isAdmin();
+    }
+
+    match /nexus_runbooks/{runbookId} {
+      allow get: if isShortId(runbookId, 64) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isShortId(runbookId, 64)
+        && isAdmin()
+        && isValidNexusRunbook(incoming())
+        && incoming().id == runbookId
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidNexusRunbook(incoming())
+        && isShortId(runbookId, 64)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().serverUpdatedAt == request.time;
+      allow delete: if isShortId(runbookId, 64) && isAdmin();
+    }
+
+    match /nexus_triage_results/{triageId} {
+      allow get: if isShortId(triageId, 64) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isShortId(triageId, 64)
+        && isAdmin()
+        && isValidNexusTriageResult(incoming())
+        && incoming().id == triageId
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidNexusTriageResult(incoming())
+        && isShortId(triageId, 64)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().serverUpdatedAt == request.time;
+      allow delete: if isShortId(triageId, 64) && isAdmin();
+    }
+
+    match /nexus_tickets/{ticketId} {
+      allow get: if isShortId(ticketId, 64) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isShortId(ticketId, 64)
+        && isAdmin()
+        && isValidNexusTicket(incoming())
+        && incoming().id == ticketId
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidNexusTicket(incoming())
+        && isShortId(ticketId, 64)
+        && isAdmin()
+        && incoming().id == existing().id
+        && incoming().serverUpdatedAt == request.time;
+      allow delete: if isShortId(ticketId, 64) && isAdmin();
+    }
+
+    match /nexus_qbite_events/{eventKey} {
+      allow get: if isSha256Hex(eventKey) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isSha256Hex(eventKey)
+        && isAdmin()
+        && isValidNexusQBiteEvent(incoming())
+        && incoming().docKey == eventKey
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if false;
+      allow delete: if isSha256Hex(eventKey) && isAdmin();
+    }
+
+    match /nexus_rate_limits/{rateHash} {
+      allow get: if isSha256Hex(rateHash) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+      allow create: if isSha256Hex(rateHash)
+        && isAdmin()
+        && isValidNexusRateLimit(incoming())
+        && incoming().rateKeyHash == rateHash
+        && incoming().serverUpdatedAt == request.time;
+      allow update: if isValidNexusRateLimit(incoming())
+        && isSha256Hex(rateHash)
+        && isAdmin()
+        && incoming().rateKeyHash == existing().rateKeyHash
+        && incoming().rateKey == existing().rateKey
+        && incoming().serverUpdatedAt == request.time;
+      allow delete: if isSha256Hex(rateHash) && isAdmin();
+    }
+  }
+}

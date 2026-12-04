@@ -656,7 +656,7 @@ export interface DashboardSummary {
   activeInvestigations: (InvestigationRecord & { incidentTitle: string })[];
   pendingApprovals: (ApprovalRecord & { incidentTitle: string; severity: IncidentSeverity })[];
   latestRecoveries: (ExecutionRecord & { incidentTitle: string })[];
-  storageMode: 'CLOUDFLARE_D1' | 'DEMO_ADAPTER';
+  storageMode: 'FIRESTORE' | 'DEMO_ADAPTER';
   geminiConfigured: boolean;
   enterprise?: EnterpriseSnapshot;
 }

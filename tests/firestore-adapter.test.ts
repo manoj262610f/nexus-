@@ -1,0 +1,713 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import workerEntry from '../worker/index';
+import {
+  clearNexusFirestoreTokenCacheForTests,
+  FirestoreAdapterAuthError,
+  FirestoreStorageAdapter,
+} from '../worker/services/firestore-adapter';
+import {
+  clearQBiteEventJwksCacheForTests,
+  computeQBiteHmacSignature,
+} from '../worker/services/qbite-event-auth';
+import type { WorkerEnv } from '../worker/types/env';
+
+const NEXUS_PROJECT_ID = 'hypnic-factor-nlcf1';
+const NEXUS_DATABASE_ID = 'ai-studio-nexus-73f06e1c-b98d-46f6-97bb-34881026e5c2';
+const DOCS_PREFIX = `/v1/projects/${NEXUS_PROJECT_ID}/databases/${NEXUS_DATABASE_ID}/documents`;
+const JWKS_URL = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
+const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+
+function toBase64Url(bytes: Uint8Array): string {
+  return Buffer.from(bytes)
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
+async function generateRsaPairWithPkcs8Pem(kid: string) {
+  const keyPair = await crypto.subtle.generateKey(
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
+    true,
+    ['sign', 'verify']
+  );
+  const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JsonWebKey & {
+    kid?: string;
+    alg?: string;
+    use?: string;
+  };
+  publicJwk.kid = kid;
+  publicJwk.alg = 'RS256';
+  publicJwk.use = 'sig';
+
+  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', keyPair.privateKey));
+  const base64 = Buffer.from(pkcs8).toString('base64');
+  const wrapped = base64.match(/.{1,64}/g)?.join('\n') || base64;
+  const privateKeyPem = `-----BEGIN PRIVATE KEY-----\n${wrapped}\n-----END PRIVATE KEY-----`;
+
+  return {
+    privateKey: keyPair.privateKey,
+    publicJwk,
+    privateKeyPem,
+  };
+}
+
+async function signFirebaseJwt(
+  privateKey: CryptoKey,
+  kid: string,
+  claims: Record<string, unknown>
+): Promise<string> {
+  const header = toBase64Url(new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid })));
+  const payload = toBase64Url(new TextEncoder().encode(JSON.stringify(claims)));
+  const unsigned = `${header}.${payload}`;
+  const sig = await crypto.subtle.sign(
+    'RSASSA-PKCS1-v1_5',
+    privateKey,
+    new TextEncoder().encode(unsigned)
+  );
+  return `${unsigned}.${toBase64Url(new Uint8Array(sig))}`;
+}
+
+interface StoredDoc {
+  name: string;
+  fields: Record<string, unknown>;
+  createTime: string;
+  updateTime: string;
+}
+
+class InMemoryFirestoreRestMock {
+  public readonly docs = new Map<string, StoredDoc>();
+  public readonly seenAuthTokens: string[] = [];
+  public readonly seenUrls: string[] = [];
+  public oauthTokenRequests = 0;
+  public injectNextCommitConflictOnce = false;
+  private txCounter = 0;
+  private updateVersion = 1;
+
+  constructor(
+    private readonly adminToken: string,
+    private readonly serviceAccessToken: string,
+    private readonly publicJwk: JsonWebKey
+  ) {}
+
+  private isAuthorizedToken(token: string, method: string): { ok: boolean; status: number } {
+    if (!token) return { ok: false, status: 401 };
+    if (token === this.adminToken || token === this.serviceAccessToken) {
+      return { ok: true, status: 200 };
+    }
+    if (token.startsWith('eyJ') && method) {
+      // Valid Firebase token belonging to a non-admin caller -> rejected by Firestore security rules
+      return { ok: false, status: 403 };
+    }
+    return { ok: false, status: 401 };
+  }
+
+  private extractDocFromValue(v: unknown): unknown {
+    if (!v || typeof v !== 'object') return v;
+    const obj = v as Record<string, unknown>;
+    if ('stringValue' in obj) return obj.stringValue;
+    if ('integerValue' in obj) return Number(obj.integerValue);
+    if ('doubleValue' in obj) return obj.doubleValue;
+    if ('booleanValue' in obj) return obj.booleanValue;
+    if ('timestampValue' in obj) return obj.timestampValue;
+    if ('nullValue' in obj) return null;
+    if ('arrayValue' in obj) {
+      const arr = (obj.arrayValue as { values?: unknown[] })?.values || [];
+      return arr.map((x) => this.extractDocFromValue(x));
+    }
+    if ('mapValue' in obj) {
+      const m = (obj.mapValue as { fields?: Record<string, unknown> })?.fields || {};
+      const out: Record<string, unknown> = {};
+      for (const [k, val] of Object.entries(m)) {
+        out[k] = this.extractDocFromValue(val);
+      }
+      return out;
+    }
+    return obj;
+  }
+
+  private extractPlain(fields: Record<string, unknown>): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = this.extractDocFromValue(v);
+    }
+    return out;
+  }
+
+  private nextTimestamp(): string {
+    const sec = String(this.updateVersion++).padStart(6, '0');
+    return `2026-12-04T00:00:00.${sec}Z`;
+  }
+
+  public install(): () => void {
+    const originalFetch = globalThis.fetch;
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      this.seenUrls.push(urlStr);
+
+      if (urlStr === JWKS_URL) {
+        return new Response(JSON.stringify({ keys: [this.publicJwk] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=300' },
+        });
+      }
+
+      if (urlStr === OAUTH_TOKEN_URL) {
+        this.oauthTokenRequests += 1;
+        return new Response(
+          JSON.stringify({
+            access_token: this.serviceAccessToken,
+            expires_in: 3600,
+            token_type: 'Bearer',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      const parsed = new URL(urlStr);
+      if (!parsed.pathname.startsWith(DOCS_PREFIX)) {
+        throw new Error(`Unexpected fetch URL outside NEXUS named Firestore DB: ${urlStr}`);
+      }
+
+      const authHeader =
+        init?.headers instanceof Headers
+          ? init.headers.get('Authorization') || ''
+          : (init?.headers as Record<string, string> | undefined)?.Authorization || '';
+      const bearer = authHeader.replace(/^Bearer\s+/i, '').trim();
+      this.seenAuthTokens.push(bearer);
+
+      const authCheck = this.isAuthorizedToken(bearer, init?.method || 'GET');
+      if (!authCheck.ok) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: authCheck.status,
+              status: authCheck.status === 403 ? 'PERMISSION_DENIED' : 'UNAUTHENTICATED',
+              message:
+                authCheck.status === 403
+                  ? 'Missing or insufficient permissions.'
+                  : 'Request had invalid authentication credentials.',
+            },
+          }),
+          { status: authCheck.status, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      const rel = parsed.pathname.slice(DOCS_PREFIX.length);
+
+      if (rel === ':beginTransaction') {
+        this.txCounter += 1;
+        return new Response(JSON.stringify({ transaction: `tx-${this.txCounter}` }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (rel === ':commit') {
+        if (this.injectNextCommitConflictOnce) {
+          this.injectNextCommitConflictOnce = false;
+          return new Response(
+            JSON.stringify({ error: { code: 409, status: 'ABORTED', message: 'Injected contention conflict' } }),
+            { status: 409, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          writes?: {
+            update?: { name: string; fields: Record<string, unknown> };
+            delete?: string;
+            currentDocument?: { exists?: boolean; updateTime?: string };
+            updateTransforms?: { fieldPath: string; setToServerValue?: string }[];
+          }[];
+        };
+
+        const writes = Array.isArray(body.writes) ? body.writes : [];
+
+        // Validate preconditions across writes atomically before mutating
+        for (const w of writes) {
+          const targetName = w.update?.name || w.delete || '';
+          const existing = this.docs.get(targetName);
+          if (w.currentDocument?.exists === false && existing) {
+            return new Response(
+              JSON.stringify({
+                error: { code: 409, status: 'ALREADY_EXISTS', message: `Document already exists: ${targetName}` },
+              }),
+              { status: 409, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          if (w.currentDocument?.exists === true && !existing) {
+            return new Response(
+              JSON.stringify({
+                error: { code: 404, status: 'NOT_FOUND', message: `Document not found: ${targetName}` },
+              }),
+              { status: 404, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          if (w.currentDocument?.updateTime && existing?.updateTime !== w.currentDocument.updateTime) {
+            return new Response(
+              JSON.stringify({
+                error: { code: 409, status: 'FAILED_PRECONDITION', message: 'updateTime mismatch' },
+              }),
+              { status: 409, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+        }
+
+        for (const w of writes) {
+          if (w.delete) {
+            this.docs.delete(w.delete);
+            continue;
+          }
+          if (w.update) {
+            const nowTs = this.nextTimestamp();
+            const existing = this.docs.get(w.update.name);
+            const nextFields: Record<string, unknown> = { ...w.update.fields };
+            for (const tf of w.updateTransforms || []) {
+              if (tf.setToServerValue === 'REQUEST_TIME') {
+                nextFields[tf.fieldPath] = { timestampValue: nowTs };
+              }
+            }
+            this.docs.set(w.update.name, {
+              name: w.update.name,
+              fields: nextFields,
+              createTime: existing?.createTime || nowTs,
+              updateTime: nowTs,
+            });
+          }
+        }
+
+        return new Response(JSON.stringify({ writeResults: writes.map(() => ({ updateTime: this.nextTimestamp() })) }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (rel === ':runQuery') {
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          structuredQuery?: {
+            from?: { collectionId: string }[];
+            where?: {
+              fieldFilter?: {
+                field?: { fieldPath: string };
+                op?: string;
+                value?: unknown;
+              };
+            };
+            orderBy?: { field?: { fieldPath: string }; direction?: string }[];
+            limit?: number;
+          };
+        };
+        const sq = body.structuredQuery || {};
+        const colId = sq.from?.[0]?.collectionId || '';
+        const prefix = `projects/${NEXUS_PROJECT_ID}/databases/${NEXUS_DATABASE_ID}/documents/${colId}/`;
+        let matches = Array.from(this.docs.values()).filter((d) => d.name.startsWith(prefix));
+
+        const ff = sq.where?.fieldFilter;
+        if (ff?.field?.fieldPath) {
+          const expected = this.extractDocFromValue(ff.value);
+          matches = matches.filter((d) => {
+            const plain = this.extractPlain(d.fields);
+            return plain[ff.field!.fieldPath] === expected;
+          });
+        }
+
+        const ob = sq.orderBy?.[0];
+        if (ob?.field?.fieldPath) {
+          const field = ob.field.fieldPath;
+          const desc = ob.direction !== 'ASCENDING';
+          matches.sort((a, b) => {
+            const va = String(this.extractPlain(a.fields)[field] ?? '');
+            const vb = String(this.extractPlain(b.fields)[field] ?? '');
+            return desc ? vb.localeCompare(va) : va.localeCompare(vb);
+          });
+        }
+
+        if (typeof sq.limit === 'number') {
+          matches = matches.slice(0, sq.limit);
+        }
+
+        return new Response(JSON.stringify(matches.map((doc) => ({ document: doc }))), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      const parts = rel.split('/').filter(Boolean);
+      if (parts.length === 1) {
+        const col = decodeURIComponent(parts[0]);
+        const prefix = `projects/${NEXUS_PROJECT_ID}/databases/${NEXUS_DATABASE_ID}/documents/${col}/`;
+        const documents = Array.from(this.docs.values()).filter((d) => d.name.startsWith(prefix));
+        return new Response(JSON.stringify({ documents }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (parts.length === 2) {
+        const col = decodeURIComponent(parts[0]);
+        const docId = decodeURIComponent(parts[1]);
+        const key = `projects/${NEXUS_PROJECT_ID}/databases/${NEXUS_DATABASE_ID}/documents/${col}/${docId}`;
+        const doc = this.docs.get(key);
+        if (!doc) {
+          return new Response(
+            JSON.stringify({ error: { code: 404, status: 'NOT_FOUND', message: 'Not found' } }),
+            { status: 404, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify(doc), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      throw new Error(`Unhandled Firestore mock path: ${rel}`);
+    }) as typeof fetch;
+
+    return () => {
+      globalThis.fetch = originalFetch;
+    };
+  }
+}
+
+function makeFirebaseClaims(overrides: Record<string, unknown> = {}) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  return {
+    iss: `https://securetoken.google.com/${NEXUS_PROJECT_ID}`,
+    aud: NEXUS_PROJECT_ID,
+    auth_time: nowSec - 60,
+    iat: nowSec - 60,
+    exp: nowSec + 3600,
+    sub: 'admin-uid-1',
+    email: 'manojreddy8022@gmail.com',
+    email_verified: true,
+    ...overrides,
+  };
+}
+
+test('Cloud Firestore-Only Persistence & Security Suite', async (t) => {
+  await t.test('1. Starter Tier Admin ID-Token Pass-Through initializes, queries, and mutates named DB', async () => {
+    clearQBiteEventJwksCacheForTests();
+    clearNexusFirestoreTokenCacheForTests();
+    const { privateKey, publicJwk } = await generateRsaPairWithPkcs8Pem('kid-fs-admin');
+    const adminJwt = await signFirebaseJwt(privateKey, 'kid-fs-admin', makeFirebaseClaims());
+    const mock = new InMemoryFirestoreRestMock(adminJwt, 'unused-sa-token', publicJwk);
+    const restore = mock.install();
+
+    try {
+      const storage = new FirestoreStorageAdapter(
+        { projectId: NEXUS_PROJECT_ID, databaseId: NEXUS_DATABASE_ID },
+        { NEXUS_FIREBASE_PROJECT_ID: NEXUS_PROJECT_ID, NEXUS_FIREBASE_DATABASE_ID: NEXUS_DATABASE_ID },
+        { callerBearerToken: adminJwt }
+      );
+
+      await storage.ensureInitialized();
+      const incidents = await storage.listIncidents();
+      assert.ok(incidents.length >= 6);
+
+      // Verify all seeded docs were written with REQUEST_TIME serverUpdatedAt transform on the named DB
+      const anyIncidentDoc = Array.from(mock.docs.values()).find((d) =>
+        d.name.includes(`/documents/nexus_incidents/${incidents[0].id}`)
+      );
+      assert.ok(anyIncidentDoc);
+      assert.ok(anyIncidentDoc.fields.serverUpdatedAt);
+
+      const nextId = await storage.nextIncidentId();
+      assert.match(nextId, /^INC-\d+$/);
+
+      const now = new Date().toISOString();
+      await storage.createIncident({
+        id: nextId,
+        title: 'Firestore persistence smoke test',
+        description: 'End-to-end validation of Cloud Firestore REST adapter',
+        category: 'DATABASE',
+        severity: 'HIGH',
+        status: 'OPEN',
+        affectedApplication: 'QBite – SVCE Smart Cafe',
+        affectedService: 'menu-service',
+        environment: 'staging',
+        source: 'Test Suite',
+        reporter: 'manojreddy8022@gmail.com',
+        isDemo: false,
+        acknowledgedAt: null,
+        resolvedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const bundle = await storage.getIncidentBundle(nextId);
+      assert.ok(bundle);
+      assert.equal(bundle.incident.id, nextId);
+
+      assert.equal(await storage.setEnvironmentMode('NORMAL'), 'NORMAL');
+      assert.equal(await storage.getEnvironmentMode(), 'NORMAL');
+      assert.equal(await storage.setIntegrationMode('SIMULATION'), 'SIMULATION');
+
+      // Zero requests touched (default) or QBite production database
+      assert.ok(
+        mock.seenUrls
+          .filter((u) => u.includes('firestore.googleapis.com'))
+          .every((u) => u.includes(`/databases/${NEXUS_DATABASE_ID}/`))
+      );
+    } finally {
+      restore();
+      clearQBiteEventJwksCacheForTests();
+      clearNexusFirestoreTokenCacheForTests();
+    }
+  });
+
+  await t.test('2. Enforces 401/403 zero-bypass security when unauthenticated or non-admin token passed to Worker', async () => {
+    clearQBiteEventJwksCacheForTests();
+    clearNexusFirestoreTokenCacheForTests();
+    const { privateKey, publicJwk, privateKeyPem } = await generateRsaPairWithPkcs8Pem('kid-fs-sec');
+    const adminJwt = await signFirebaseJwt(privateKey, 'kid-fs-sec', makeFirebaseClaims());
+    const studentJwt = await signFirebaseJwt(
+      privateKey,
+      'kid-fs-sec',
+      makeFirebaseClaims({ sub: 'student-uid-99', email: 'student99@svce.ac.in' })
+    );
+    const mock = new InMemoryFirestoreRestMock(adminJwt, 'sa-token-xyz', publicJwk);
+    const restore = mock.install();
+
+    const envWithSa: WorkerEnv = {
+      ENVIRONMENT: 'production',
+      STORAGE_MODE: 'firestore',
+      NEXUS_FIREBASE_PROJECT_ID: NEXUS_PROJECT_ID,
+      NEXUS_FIREBASE_DATABASE_ID: NEXUS_DATABASE_ID,
+      NEXUS_FIREBASE_CLIENT_EMAIL: 'nexus-worker@hypnic-factor-nlcf1.iam.gserviceaccount.com',
+      NEXUS_FIREBASE_PRIVATE_KEY: privateKeyPem,
+    };
+
+    try {
+      // Unauthenticated interactive API request fails closed with 401 even when service account is configured
+      const unauthRes = await workerEntry.fetch(
+        new Request('https://nexus.example.workers.dev/api/v1/incidents'),
+        envWithSa
+      );
+      assert.equal(unauthRes.status, 401);
+      const unauthJson = (await unauthRes.json()) as { error?: { code?: string } };
+      assert.equal(unauthJson.error?.code, 'AUTH_REQUIRED');
+
+      // Non-admin student Firebase JWT is NOT escalated to service account on interactive route -> Firestore returns 403
+      const studentRes = await workerEntry.fetch(
+        new Request('https://nexus.example.workers.dev/api/v1/incidents', {
+          headers: { Authorization: `Bearer ${studentJwt}` },
+        }),
+        envWithSa
+      );
+      assert.equal(studentRes.status, 403);
+      const studentJson = (await studentRes.json()) as { error?: { code?: string } };
+      assert.equal(studentJson.error?.code, 'FIRESTORE_PERMISSION_DENIED');
+      assert.equal(mock.oauthTokenRequests, 0, 'Service account must never be invoked for interactive caller routes');
+
+      // Health check stays non-crashing even unauthenticated (returns degraded NOT_CONFIGURED/connectivity detail if unauthed without SA)
+      const healthNoSa = await workerEntry.fetch(
+        new Request('https://nexus.example.workers.dev/api/v1/health'),
+        {
+          ENVIRONMENT: 'production',
+          STORAGE_MODE: 'firestore',
+          NEXUS_FIREBASE_PROJECT_ID: NEXUS_PROJECT_ID,
+          NEXUS_FIREBASE_DATABASE_ID: NEXUS_DATABASE_ID,
+        }
+      );
+      assert.equal(healthNoSa.status, 200);
+      const healthJson = (await healthNoSa.json()) as {
+        overallStatus: string;
+        database: { status: string; engine: string };
+      };
+      assert.equal(healthJson.database.engine, 'Google Cloud Firestore (Named Database)');
+      assert.equal(healthJson.database.status, 'NOT_CONFIGURED');
+    } finally {
+      restore();
+      clearQBiteEventJwksCacheForTests();
+      clearNexusFirestoreTokenCacheForTests();
+    }
+  });
+
+  await t.test('3. recordQBiteEvent enforces atomic deduplication via exists:false precondition', async () => {
+    clearQBiteEventJwksCacheForTests();
+    clearNexusFirestoreTokenCacheForTests();
+    const { privateKey, publicJwk } = await generateRsaPairWithPkcs8Pem('kid-fs-dedup');
+    const adminJwt = await signFirebaseJwt(privateKey, 'kid-fs-dedup', makeFirebaseClaims());
+    const mock = new InMemoryFirestoreRestMock(adminJwt, 'sa-token', publicJwk);
+    const restore = mock.install();
+
+    try {
+      const storage = new FirestoreStorageAdapter(
+        { projectId: NEXUS_PROJECT_ID, databaseId: NEXUS_DATABASE_ID },
+        { NEXUS_FIREBASE_PROJECT_ID: NEXUS_PROJECT_ID, NEXUS_FIREBASE_DATABASE_ID: NEXUS_DATABASE_ID },
+        { callerBearerToken: adminJwt }
+      );
+
+      const first = await storage.recordQBiteEvent({
+        ingestId: 'QBEVT-11111111',
+        eventId: 'evt-unique-001',
+        sourceId: 'qbite:worker-relay',
+        authMethod: 'HMAC_SHA256',
+        eventType: 'ORDER_WRITE_FAILURE',
+        service: 'order-api',
+        severity: 'HIGH',
+        occurredAt: new Date().toISOString(),
+        receivedAt: new Date().toISOString(),
+        summary: 'Checkout latency threshold exceeded',
+        metrics: { latencyMs: 4120 },
+        simulated: false,
+      });
+      assert.equal(first.accepted, true);
+      assert.equal(first.duplicate, false);
+
+      const second = await storage.recordQBiteEvent({
+        ingestId: 'QBEVT-22222222',
+        eventId: 'evt-unique-001',
+        sourceId: 'qbite:worker-relay',
+        authMethod: 'HMAC_SHA256',
+        eventType: 'ORDER_WRITE_FAILURE',
+        service: 'order-api',
+        severity: 'HIGH',
+        occurredAt: new Date().toISOString(),
+        receivedAt: new Date().toISOString(),
+        summary: 'Checkout latency threshold exceeded',
+        metrics: { latencyMs: 4120 },
+        simulated: false,
+      });
+      assert.equal(second.accepted, false);
+      assert.equal(second.duplicate, true);
+      assert.equal(second.event.ingestId, 'QBEVT-11111111');
+      assert.equal(second.event.simulated, false);
+    } finally {
+      restore();
+      clearQBiteEventJwksCacheForTests();
+      clearNexusFirestoreTokenCacheForTests();
+    }
+  });
+
+  await t.test('4. checkAndConsumeRateLimit retries 409 transaction contention and enforces window limits', async () => {
+    clearQBiteEventJwksCacheForTests();
+    clearNexusFirestoreTokenCacheForTests();
+    const { privateKey, publicJwk } = await generateRsaPairWithPkcs8Pem('kid-fs-rl');
+    const adminJwt = await signFirebaseJwt(privateKey, 'kid-fs-rl', makeFirebaseClaims());
+    const mock = new InMemoryFirestoreRestMock(adminJwt, 'sa-token', publicJwk);
+    const restore = mock.install();
+
+    try {
+      const storage = new FirestoreStorageAdapter(
+        { projectId: NEXUS_PROJECT_ID, databaseId: NEXUS_DATABASE_ID },
+        { NEXUS_FIREBASE_PROJECT_ID: NEXUS_PROJECT_ID, NEXUS_FIREBASE_DATABASE_ID: NEXUS_DATABASE_ID },
+        { callerBearerToken: adminJwt }
+      );
+
+      mock.injectNextCommitConflictOnce = true;
+      const nowMs = Date.now();
+
+      const r1 = await storage.checkAndConsumeRateLimit({
+        key: 'qbite:ingest:ip_1',
+        limit: 2,
+        windowSeconds: 60,
+        nowMs,
+      });
+      assert.equal(r1.allowed, true);
+      assert.equal(r1.remaining, 1);
+
+      const r2 = await storage.checkAndConsumeRateLimit({
+        key: 'qbite:ingest:ip_1',
+        limit: 2,
+        windowSeconds: 60,
+        nowMs: nowMs + 1000,
+      });
+      assert.equal(r2.allowed, true);
+      assert.equal(r2.remaining, 0);
+
+      const r3 = await storage.checkAndConsumeRateLimit({
+        key: 'qbite:ingest:ip_1',
+        limit: 2,
+        windowSeconds: 60,
+        nowMs: nowMs + 2000,
+      });
+      assert.equal(r3.allowed, false);
+      assert.equal(r3.remaining, 0);
+      assert.ok(r3.retryAfterSeconds >= 1);
+    } finally {
+      restore();
+      clearQBiteEventJwksCacheForTests();
+      clearNexusFirestoreTokenCacheForTests();
+    }
+  });
+
+  await t.test('5. Web Crypto PKCS#8 service-account JWT minting/caching powers Worker HMAC telemetry & worker/index has zero D1/Demo fallback', async () => {
+    clearQBiteEventJwksCacheForTests();
+    clearNexusFirestoreTokenCacheForTests();
+    const { publicJwk, privateKeyPem } = await generateRsaPairWithPkcs8Pem('kid-fs-sa');
+    const hmacSecret = 'qbite-worker-relay-secret-abcdef123456';
+    const mock = new InMemoryFirestoreRestMock('unused-admin-jwt', 'sa-cached-bearer-token', publicJwk);
+    const restore = mock.install();
+
+    const env: WorkerEnv = {
+      ENVIRONMENT: 'production',
+      STORAGE_MODE: 'firestore',
+      NEXUS_FIREBASE_PROJECT_ID: NEXUS_PROJECT_ID,
+      NEXUS_FIREBASE_DATABASE_ID: NEXUS_DATABASE_ID,
+      NEXUS_FIREBASE_CLIENT_EMAIL: 'nexus-worker@hypnic-factor-nlcf1.iam.gserviceaccount.com',
+      NEXUS_FIREBASE_PRIVATE_KEY: privateKeyPem,
+      QBITE_EVENT_INGEST_SECRET: hmacSecret,
+    };
+
+    try {
+      for (const evtId of ['evt-hmac-fs-01', 'evt-hmac-fs-02']) {
+        const ts = String(Math.floor(Date.now() / 1000));
+        const body = JSON.stringify({
+          eventId: evtId,
+          eventType: 'ORDER_WRITE_FAILURE',
+          service: 'order-api',
+          severity: 'HIGH',
+          occurredAt: new Date().toISOString(),
+          summary: 'Firestore transaction aborted on order queue',
+          metrics: { errorRatePct: 12.5 },
+        });
+        const sig = await computeQBiteHmacSignature(hmacSecret, ts, body);
+
+        const res = await workerEntry.fetch(
+          new Request('https://nexus.example.workers.dev/api/v1/qbite/events', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-QBite-Signature': sig,
+              'X-QBite-Timestamp': ts,
+              'CF-Connecting-IP': '198.51.100.77',
+            },
+            body,
+          }),
+          env
+        );
+        assert.equal(res.status, 201);
+        const json = (await res.json()) as { ok: boolean; authMethod: string };
+        assert.equal(json.ok, true);
+        assert.equal(json.authMethod, 'HMAC_SHA256');
+      }
+
+      assert.equal(mock.oauthTokenRequests, 1, 'OAuth2 access token must be cached across requests');
+
+      // Verify static invariant: production Worker entry never imports or instantiates DemoStorageAdapter or D1
+      const workerSource = await fs.readFile(path.resolve(process.cwd(), 'worker/index.ts'), 'utf8');
+      assert.ok(!workerSource.includes('new DemoStorageAdapter'));
+      assert.ok(!workerSource.includes('d1-adapter'));
+      assert.ok(!workerSource.includes('D1StorageAdapter'));
+      assert.ok(!workerSource.includes('env.DB'));
+
+      // Verify FirestoreAdapterAuthError status code preservation
+      const authErr = new FirestoreAdapterAuthError(503, 'FIRESTORE_SERVICE_AUTH_REQUIRED', 'missing');
+      assert.equal(authErr.status, 503);
+    } finally {
+      restore();
+      clearQBiteEventJwksCacheForTests();
+      clearNexusFirestoreTokenCacheForTests();
+    }
+  });
+});

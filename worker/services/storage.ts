@@ -19,7 +19,7 @@ import type {
 } from '../../src/types/nexus';
 
 export interface StorageAdapter {
-  readonly mode: 'CLOUDFLARE_D1' | 'DEMO_ADAPTER';
+  readonly mode: 'FIRESTORE' | 'DEMO_ADAPTER';
   ensureInitialized(): Promise<void>;
   resetDemoData(actor: string): Promise<void>;
   resetScenario(incidentId: string, actor: string): Promise<{ ok: boolean; incident: Incident | null }>;

@@ -682,18 +682,29 @@ test('Stage 3B: QBite Operational Event Ingestion (/api/v1/qbite/events)', async
     }
   });
 
-  await t.test('8. Enforces production Worker D1 binding, strict CORS origins, and operator read auth', async () => {
-    // Production Worker entry MUST fail closed with 503 when DB binding is missing (no DemoStorageAdapter fallback)
+  await t.test('8. Enforces production Worker Firestore config, strict CORS origins, and operator read auth', async () => {
+    // Production Worker entry MUST fail closed with 503 when Firestore config is missing (no DemoStorageAdapter fallback)
     const prodNoDbRes = await workerEntry.fetch(
       new Request('https://nexus-ai-incident-intelligence.example.workers.dev/api/v1/health'),
       {
         ENVIRONMENT: 'production',
-        STORAGE_MODE: 'cloudflare-d1',
+        STORAGE_MODE: 'firestore',
       }
     );
     assert.equal(prodNoDbRes.status, 503);
     const prodNoDbJson = (await prodNoDbRes.json()) as { error?: { code?: string } };
-    assert.equal(prodNoDbJson.error?.code, 'D1_BINDING_MISSING');
+    assert.equal(prodNoDbJson.error?.code, 'FIRESTORE_CONFIG_MISSING');
+
+    const prodLegacyStorageModeRes = await workerEntry.fetch(
+      new Request('https://nexus-ai-incident-intelligence.example.workers.dev/api/v1/incidents'),
+      {
+        ENVIRONMENT: 'production',
+        STORAGE_MODE: 'demo',
+      }
+    );
+    assert.equal(prodLegacyStorageModeRes.status, 503);
+    const prodLegacyJson = (await prodLegacyStorageModeRes.json()) as { error?: { code?: string } };
+    assert.equal(prodLegacyJson.error?.code, 'FIRESTORE_CONFIG_MISSING');
 
     // Production CORS rejects wildcard '*' or http:// origins
     const storage = new DemoStorageAdapter();

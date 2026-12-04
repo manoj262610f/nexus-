@@ -101,13 +101,28 @@ export async function handleHealth(storage: StorageAdapter, env: WorkerEnv, runt
   const dbCheck = await storage.checkConnectivity();
   const geminiKey = env.GEMINI_API_KEY?.trim();
   const geminiConfigured = Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY');
-  const recentSystemEvents = await storage.listSystemEvents(15);
+
+  let recentSystemEvents: Awaited<ReturnType<StorageAdapter['listSystemEvents']>> = [];
+  if (storage.mode === 'DEMO_ADAPTER' || dbCheck.ok) {
+    try {
+      recentSystemEvents = await storage.listSystemEvents(15);
+    } catch {
+      recentSystemEvents = [];
+    }
+  }
+
+  const isAuthPending =
+    storage.mode === 'FIRESTORE' &&
+    !dbCheck.ok &&
+    (dbCheck.detail.includes('Authentication required') || dbCheck.detail.includes('service-account'));
 
   const databaseStatus: HealthCheckReport['database']['status'] =
-    storage.mode === 'CLOUDFLARE_D1'
+    storage.mode === 'FIRESTORE'
       ? dbCheck.ok
         ? 'HEALTHY'
-        : 'ERROR'
+        : isAuthPending
+          ? 'NOT_CONFIGURED'
+          : 'ERROR'
       : 'DEMO_ADAPTER';
 
   const geminiStatus: HealthCheckReport['gemini']['status'] = geminiConfigured ? 'CONFIGURED' : 'NOT_CONFIGURED';
@@ -115,20 +130,20 @@ export async function handleHealth(storage: StorageAdapter, env: WorkerEnv, runt
   const overallStatus: HealthCheckReport['overallStatus'] =
     databaseStatus === 'ERROR'
       ? 'DEGRADED'
-      : !geminiConfigured
+      : databaseStatus === 'NOT_CONFIGURED' || !geminiConfigured
         ? 'NOT_CONFIGURED'
         : 'HEALTHY';
 
   const report: HealthCheckReport = {
     overallStatus,
     checkedAt,
-    environment: env.ENVIRONMENT || (storage.mode === 'CLOUDFLARE_D1' ? 'cloudflare-production' : 'aistudio-demo-preview'),
+    environment: env.ENVIRONMENT || (storage.mode === 'FIRESTORE' ? 'cloudflare-production' : 'aistudio-demo-preview'),
     workerRuntime: {
-      status: storage.mode === 'CLOUDFLARE_D1' ? 'HEALTHY' : 'PREVIEW_ADAPTER',
+      status: storage.mode === 'FIRESTORE' ? 'HEALTHY' : 'PREVIEW_ADAPTER',
       runtime: runtimeLabel,
       detail:
-        storage.mode === 'CLOUDFLARE_D1'
-          ? 'Running directly inside Cloudflare Workers runtime.'
+        storage.mode === 'FIRESTORE'
+          ? 'Running directly inside Cloudflare Workers runtime with Google Cloud Firestore.'
           : 'Running in Google AI Studio preview Express adapter with Cloudflare Worker-compatible API handlers.',
     },
     api: {
@@ -138,7 +153,10 @@ export async function handleHealth(storage: StorageAdapter, env: WorkerEnv, runt
     },
     database: {
       status: databaseStatus,
-      engine: storage.mode === 'CLOUDFLARE_D1' ? 'Cloudflare D1 (SQLite)' : 'Demo In-Memory + Local Snapshot Adapter',
+      engine:
+        storage.mode === 'FIRESTORE'
+          ? 'Google Cloud Firestore (Named Database)'
+          : 'Demo In-Memory + Local Snapshot Adapter',
       detail: dbCheck.detail,
     },
     gemini: {

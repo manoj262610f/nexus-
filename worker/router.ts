@@ -54,6 +54,7 @@ import {
   handleOptionsQBiteEvents,
 } from './handlers/qbite-events';
 import { cleanString, errorResponse, jsonResponse, parseJsonBody } from './middleware/validation';
+import { FirestoreAdapterAuthError } from './services/firestore-adapter';
 import type { StorageAdapter } from './services/storage';
 import type { WorkerEnv } from './types/env';
 
@@ -68,11 +69,17 @@ export async function handleApiRequest(
   const method = request.method.toUpperCase();
 
   try {
-    await storage.ensureInitialized();
-
     if (method === 'GET' && path === '/api/v1/health') {
       return await handleHealth(storage, env, runtimeLabel);
     }
+
+    if (path === '/api/v1/qbite/events') {
+      if (method === 'OPTIONS') return await handleOptionsQBiteEvents(env, request);
+      if (method === 'POST') return await handleIngestQBiteEvent(storage, env, request);
+      if (method === 'GET') return await handleListQBiteEvents(storage, env, request, url);
+    }
+
+    await storage.ensureInitialized();
 
     if (method === 'GET' && path === '/api/v1/enterprise') {
       return await handleEnterpriseSnapshot(storage, env);
@@ -104,12 +111,6 @@ export async function handleApiRequest(
     const qbiteResetMatch = path.match(/^\/api\/v1\/qbite\/reset\/([A-Za-z0-9_-]+)$/);
     if (qbiteResetMatch && method === 'POST') {
       return await handleResetQBiteScenario(storage, decodeURIComponent(qbiteResetMatch[1]), request);
-    }
-
-    if (path === '/api/v1/qbite/events') {
-      if (method === 'OPTIONS') return await handleOptionsQBiteEvents(env, request);
-      if (method === 'POST') return await handleIngestQBiteEvent(storage, env, request);
-      if (method === 'GET') return await handleListQBiteEvents(storage, env, request, url);
     }
 
     if (method === 'GET' && path === '/api/v1/integration/status') {
@@ -285,6 +286,9 @@ export async function handleApiRequest(
 
     return errorResponse(`Route ${method} ${path} not found.`, 404, 'NOT_FOUND');
   } catch (err) {
+    if (err instanceof FirestoreAdapterAuthError) {
+      return errorResponse(err.message, err.status, err.code);
+    }
     console.error('[NEXUS API Error]', err instanceof Error ? err.message : 'Unknown error');
     return errorResponse('Internal server error while processing request.', 500, 'INTERNAL_ERROR');
   }
