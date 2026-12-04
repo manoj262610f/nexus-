@@ -229,9 +229,9 @@ export async function createWatchlistNote(input: {
 }): Promise<string> {
   const noteId = sanitizeId(`note-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, 64, 'note');
   const incidentId = sanitizeId(
-    input.incidentId || 'INC-QB001',
+    input.incidentId || 'NEXUS-GENERAL',
     BLUEPRINT_CONSTRAINTS.watchlistNote.incidentId.maxLength,
-    'INC-QB001'
+    'NEXUS-GENERAL'
   );
   const title = sanitizeBoundedText(
     input.title,

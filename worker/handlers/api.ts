@@ -1027,6 +1027,30 @@ export async function handleUpdateIncident(storage: StorageAdapter, id: string, 
   return jsonResponse({ incident: updated });
 }
 
+export async function handleDeleteIncident(storage: StorageAdapter, id: string, request: Request): Promise<Response> {
+  if (!isValidIncidentId(id)) {
+    return errorResponse('Invalid incident ID.', 400, 'INVALID_INCIDENT_ID');
+  }
+  const existing = await storage.getIncident(id);
+  if (!existing) return errorResponse(`Incident ${id} not found.`, 404, 'NOT_FOUND');
+
+  const body = (await parseJsonBody(request)) || {};
+  const actor = cleanString(body.actor, 100) || DEFAULT_DEMO_OPERATOR;
+  const deleted = await storage.deleteIncident(id);
+  if (!deleted) return errorResponse(`Incident ${id} not found.`, 404, 'NOT_FOUND');
+
+  await appendAudit(
+    storage,
+    'INCIDENT_DELETED',
+    actor,
+    `Deleted incident ${id} (${existing.title}) and associated telemetry records.`,
+    id,
+    { affectedService: existing.affectedService, severity: existing.severity }
+  );
+
+  return jsonResponse({ ok: true, deletedId: id });
+}
+
 export async function handleAddNote(storage: StorageAdapter, id: string, request: Request): Promise<Response> {
   const existing = await storage.getIncident(id);
   if (!existing) return errorResponse(`Incident ${id} not found.`, 404, 'NOT_FOUND');
@@ -1104,7 +1128,7 @@ export async function handleInvestigate(
   id: string,
   request: Request
 ): Promise<Response> {
-  const normalizedId = cleanString(id, 40).toUpperCase();
+  const normalizedId = cleanString(id, 64);
   if (!isValidIncidentId(normalizedId)) {
     return errorResponse('Invalid incident ID.', 400, 'INVALID_INCIDENT_ID');
   }
@@ -1318,7 +1342,7 @@ function buildRootCauseCorrelation(incident: Incident, allIncidents: Incident[])
 }
 
 export async function handleGetAnalysis(storage: StorageAdapter, id: string): Promise<Response> {
-  const normalizedId = cleanString(id, 40).toUpperCase();
+  const normalizedId = cleanString(id, 64);
   if (!isValidIncidentId(normalizedId)) {
     return errorResponse('Invalid incident ID.', 400, 'INVALID_INCIDENT_ID');
   }
@@ -1536,7 +1560,7 @@ export async function handleCopilotQuestion(
   id: string,
   request: Request
 ): Promise<Response> {
-  const normalizedId = cleanString(id, 40).toUpperCase();
+  const normalizedId = cleanString(id, 64);
   if (!isValidIncidentId(normalizedId)) {
     return errorResponse('Invalid incident ID.', 400, 'INVALID_INCIDENT_ID');
   }
@@ -1645,7 +1669,7 @@ export async function handleCreateRecoveryPlan(storage: StorageAdapter, id: stri
 
   const body = (await parseJsonBody(request)) || {};
   const preferred = body.actionType ? (String(body.actionType).toUpperCase() as RecoveryActionType) : undefined;
-  const runbookId = body.runbookId ? cleanString(body.runbookId, 40).toUpperCase() : undefined;
+  const runbookId = body.runbookId ? cleanString(body.runbookId, 64) : undefined;
 
   if (preferred && !RECOVERY_ACTION_TYPES.includes(preferred)) {
     return errorResponse(`Unsupported actionType. Allowed: ${RECOVERY_ACTION_TYPES.join(', ')}`, 400);

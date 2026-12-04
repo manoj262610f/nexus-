@@ -82,7 +82,7 @@ export function errorResponse(
 }
 
 export function isValidIncidentId(id: string): boolean {
-  return /^[A-Za-z0-9_-]{3,40}$/.test(id.trim());
+  return /^[A-Za-z0-9_-]{3,64}$/.test(id.trim());
 }
 
 export async function parseJsonBody<T = Record<string, unknown>>(request: Request): Promise<T | null> {

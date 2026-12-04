@@ -35,6 +35,7 @@ export function QBiteInfrastructurePage({ enterprise, onNavigate }: QBiteInfrast
 
   const healthyCount = enterprise.services.filter((s) => s.healthStatus === 'HEALTHY').length;
   const degradedCount = enterprise.services.length - healthyCount;
+  const isRealQBite = Boolean(enterprise.realQBiteConnected);
 
   return (
     <div className="space-y-6">
@@ -45,7 +46,13 @@ export function QBiteInfrastructurePage({ enterprise, onNavigate }: QBiteInfrast
             <Server className="w-3.5 h-3.5" />
             <span>{enterprise.companyName} · VIRTUAL INFRASTRUCTURE</span>
             <span aria-hidden="true">·</span>
-            <span className="text-amber-300">SYNTHETIC SIMULATION (REAL QBITE NOT CONNECTED)</span>
+            <span className={isRealQBite ? 'text-emerald-300' : 'text-amber-300'}>
+              {isRealQBite
+                ? 'REAL QBITE CONNECTED (READ-ONLY)'
+                : enterprise.integrationMode === 'REAL_QBITE'
+                  ? 'REAL QBITE MODE (VERIFY READ-ONLY CONNECTION)'
+                  : 'SANDBOX SIMULATION (QBITE PRODUCTION ISOLATED)'}
+            </span>
           </div>
           <h2 className="text-lg font-semibold text-white">
             QBite Smart Cafe Services, Personas &amp; Business Workflows
@@ -100,8 +107,16 @@ export function QBiteInfrastructurePage({ enterprise, onNavigate }: QBiteInfrast
         </div>
         <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-4">
           <span className="text-slate-400 block">Integration Source</span>
-          <span className="text-sm font-semibold font-mono text-amber-300 mt-2 block">SIMULATED DEMO</span>
-          <span className="text-[11px] text-slate-500">Real Firebase disconnected</span>
+          <span
+            className={`text-sm font-semibold font-mono mt-2 block ${
+              isRealQBite ? 'text-emerald-300' : 'text-amber-300'
+            }`}
+          >
+            {isRealQBite ? 'LIVE READ-ONLY' : 'SANDBOX MODE'}
+          </span>
+          <span className="text-[11px] text-slate-500">
+            {isRealQBite ? 'QBite telemetry + Firestore sync' : 'QBite production read-only'}
+          </span>
         </div>
       </div>
 
@@ -166,8 +181,13 @@ export function QBiteInfrastructurePage({ enterprise, onNavigate }: QBiteInfrast
       {/* 6 Virtual Services Detailed Cards */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-white">6 Interconnected QBite Virtual Services (Synthetic Telemetry)</h3>
-          <span className="text-[11px] font-mono text-amber-300">LABEL: SIMULATED TELEMETRY</span>
+          <h3 className="text-sm font-semibold text-white">
+            {enterprise.services.length} Interconnected QBite Virtual Services (
+            {isRealQBite ? 'Live Mapped Telemetry' : 'Sandbox Telemetry'})
+          </h3>
+          <span className={`text-[11px] font-mono ${isRealQBite ? 'text-emerald-300' : 'text-amber-300'}`}>
+            {isRealQBite ? 'MODE: READ-ONLY LIVE PROBE' : 'MODE: SANDBOX TELEMETRY'}
+          </span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">

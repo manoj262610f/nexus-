@@ -407,6 +407,23 @@ export class DemoStorageAdapter implements StorageAdapter {
     return db.incidents[idx];
   }
 
+  public async deleteIncident(id: string): Promise<boolean> {
+    const db = await this.data();
+    const exists = db.incidents.some((i) => i.id === id);
+    if (!exists) return false;
+    db.incidents = db.incidents.filter((i) => i.id !== id);
+    db.notes = db.notes.filter((n) => n.incidentId !== id);
+    db.logs = db.logs.filter((l) => l.incidentId !== id);
+    db.investigations = db.investigations.filter((inv) => inv.incidentId !== id);
+    db.recoveryPlans = db.recoveryPlans.filter((p) => p.incidentId !== id);
+    db.approvals = db.approvals.filter((a) => a.incidentId !== id);
+    db.executions = db.executions.filter((e) => e.incidentId !== id);
+    db.triageResults = db.triageResults.filter((t) => t.incidentId !== id);
+    db.tickets = db.tickets.filter((t) => t.incidentId !== id);
+    this.persist();
+    return true;
+  }
+
   public async addNote(note: IncidentNote): Promise<void> {
     const db = await this.data();
     db.notes.push(note);
@@ -536,6 +553,15 @@ export class DemoStorageAdapter implements StorageAdapter {
       db.runbooks.push(runbook);
     }
     this.persist();
+  }
+
+  public async deleteRunbook(id: string): Promise<boolean> {
+    const db = await this.data();
+    const exists = db.runbooks.some((r) => r.id === id);
+    if (!exists) return false;
+    db.runbooks = db.runbooks.filter((r) => r.id !== id);
+    this.persist();
+    return true;
   }
 
   public async listTriageResults(incidentId?: string): Promise<AITriageResult[]> {

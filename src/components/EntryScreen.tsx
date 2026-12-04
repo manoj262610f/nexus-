@@ -59,10 +59,12 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
           <div className="rounded-lg border border-amber-500/30 bg-[#0B1220] p-4 flex items-start gap-3">
             <Building2 className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
             <div className="text-xs text-slate-300 space-y-1">
-              <p className="font-medium text-white">Simulated Enterprise &amp; Integration Disclosure</p>
+              <p className="font-medium text-white">Cloud Firestore Persistence &amp; QBite Isolation</p>
               <p className="text-slate-400">
-                QBite live integration is prepared but not connected. All virtual services, diagnostic logs, telemetry
-                streams, and recovery executions in this environment use synthetic demonstration data.
+                NEXUS AI persists operational records exclusively in Cloud Firestore database{' '}
+                <span className="font-mono text-cyan-300">{metadata.firestoreDatabaseId}</span>. Recovery executions
+                and fault-injection scenarios operate in a controlled sandbox so live QBite production data remains
+                read-only and untouched.
               </p>
             </div>
           </div>
@@ -120,13 +122,17 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
                 <div className="flex items-center justify-between text-slate-300">
                   <span className="text-slate-400">Firebase Cloud Sync</span>
                   <span className={`font-mono ${user ? 'text-emerald-400' : firestoreOnline === false ? 'text-rose-400' : 'text-cyan-300'}`}>
-                    {user ? `Signed in (${user.email || 'Google'})` : `${metadata.projectId} · Ready`}
+                    {user
+                      ? `Signed in (${user.email || 'Google'})`
+                      : `${metadata.projectId} / ${metadata.firestoreDatabaseId} · Ready`}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-slate-300">
                   <span className="text-slate-400">Persistence Adapter</span>
                   <span className="font-mono text-slate-200">
-                    {storageMode === 'FIRESTORE' ? 'Cloud Firestore' : 'Demo Snapshot Store'}
+                    {storageMode === 'FIRESTORE'
+                      ? `Cloud Firestore (${metadata.firestoreDatabaseId})`
+                      : 'Demo Snapshot Store'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-slate-300">

@@ -158,7 +158,7 @@ function simulateDirtyDozenDecision(scenario: {
       incoming.workspaceId.length > 64 ||
       !isValidId(incoming.ownerUid) ||
       !isValidId(incoming.incidentId) ||
-      incoming.incidentId.length > 40
+      incoming.incidentId.length > 64
     ) {
       return 'PERMISSION_DENIED';
     }

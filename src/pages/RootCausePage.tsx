@@ -52,7 +52,7 @@ export function RootCausePage({
   const [rawLogExpanded, setRawLogExpanded] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  const targetId = (selectedIncidentId || incidents[0]?.id || 'INC-QB001').trim();
+  const targetId = (selectedIncidentId || incidents[0]?.id || '').trim();
 
   useEffect(() => {
     nexusApi
@@ -61,13 +61,21 @@ export function RootCausePage({
         setIncidents(res.incidents);
         if (!selectedIncidentId && res.incidents[0]) {
           onSelectIncident(res.incidents[0].id);
+        } else if (res.incidents.length === 0) {
+          setLoading(false);
         }
       })
-      .catch((err) => onToast('error', 'Failed to load incidents', err instanceof Error ? err.message : undefined));
+      .catch((err) => {
+        setLoading(false);
+        onToast('error', 'Failed to load incidents', err instanceof Error ? err.message : undefined);
+      });
   }, []);
 
   const loadData = useCallback(async (id: string) => {
-    if (!id) return;
+    if (!id) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const [analysisRes, logsRes] = await Promise.all([
@@ -89,7 +97,13 @@ export function RootCausePage({
   }, [onToast]);
 
   useEffect(() => {
-    if (targetId) void loadData(targetId);
+    if (targetId) {
+      void loadData(targetId);
+    } else {
+      setActiveIncident(null);
+      setLatestInvestigation(null);
+      setLoading(false);
+    }
   }, [targetId, loadData]);
 
   const report = latestInvestigation?.report ?? null;
@@ -111,14 +125,19 @@ export function RootCausePage({
             <label className="block text-[11px] text-slate-400 mb-1">Root-Cause Intelligence Target Incident</label>
             <select
               value={targetId}
+              disabled={incidents.length === 0}
               onChange={(e) => onSelectIncident(e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-xs text-slate-100"
+              className="w-full rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-xs text-slate-100 disabled:opacity-50"
             >
-              {incidents.map((inc) => (
-                <option key={inc.id} value={inc.id}>
-                  {inc.id} [{inc.severity}] — {inc.title}
-                </option>
-              ))}
+              {incidents.length === 0 ? (
+                <option value="">No active incidents in Firestore</option>
+              ) : (
+                incidents.map((inc) => (
+                  <option key={inc.id} value={inc.id}>
+                    {inc.id} [{inc.severity}] — {inc.title}
+                  </option>
+                ))
+              )}
             </select>
           </div>
 
@@ -149,16 +168,18 @@ export function RootCausePage({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => onNavigate('investigation', targetId)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 text-xs text-violet-200"
+            disabled={!targetId}
+            onClick={() => targetId && onNavigate('investigation', targetId)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 text-xs text-violet-200 disabled:opacity-50"
           >
             <Brain className="w-3.5 h-3.5" />
             <span>Investigation Engine</span>
           </button>
           <button
             type="button"
-            onClick={() => onNavigate('recovery', targetId)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white"
+            disabled={!targetId}
+            onClick={() => targetId && onNavigate('recovery', targetId)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white disabled:opacity-50"
           >
             <Wrench className="w-3.5 h-3.5" />
             <span>Runbook Execution</span>
@@ -169,6 +190,21 @@ export function RootCausePage({
       {loading ? (
         <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-10 text-center text-xs text-slate-400">
           Loading Root-Cause Intelligence Map...
+        </div>
+      ) : !targetId ? (
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-10 text-center space-y-3">
+          <GitBranch className="w-8 h-8 text-violet-400 mx-auto" />
+          <h3 className="text-base font-semibold text-white">No Incidents Available in Firestore</h3>
+          <p className="text-xs text-slate-400 max-w-md mx-auto">
+            Create an incident or inject a QBite scenario first, then run an AI Investigation to populate the causal graph.
+          </p>
+          <button
+            type="button"
+            onClick={() => onNavigate('incidents')}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white"
+          >
+            <span>Open Incident Explorer</span>
+          </button>
         </div>
       ) : !report || !activeIncident ? (
         <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-10 text-center space-y-3">

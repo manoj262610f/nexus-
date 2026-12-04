@@ -8,6 +8,7 @@ import {
   handleCreateIncident,
   handleCreateRecoveryPlan,
   handleDashboardSummary,
+  handleDeleteIncident,
   handleEnterpriseSnapshot,
   handleExecuteRecovery,
   handleGetAnalysis,
@@ -34,6 +35,7 @@ import {
   handleAutoProcessTriage,
   handleCancelExecution,
   handleCreateTicket,
+  handleDeleteRunbook,
   handleGetTicket,
   handleImportSyntheticAlert,
   handleListRunbooks,
@@ -158,9 +160,11 @@ export async function handleApiRequest(
       return await handleSaveRunbook(storage, request);
     }
 
-    const runbookPatchMatch = path.match(/^\/api\/v1\/runbooks\/([A-Za-z0-9_-]+)$/);
-    if (runbookPatchMatch && method === 'PATCH') {
-      return await handleSaveRunbook(storage, request, decodeURIComponent(runbookPatchMatch[1]).toUpperCase());
+    const runbookMatch = path.match(/^\/api\/v1\/runbooks\/([A-Za-z0-9_-]+)$/);
+    if (runbookMatch) {
+      const runbookId = decodeURIComponent(runbookMatch[1]);
+      if (method === 'PATCH') return await handleSaveRunbook(storage, request, runbookId);
+      if (method === 'DELETE') return await handleDeleteRunbook(storage, runbookId, request);
     }
 
     if (method === 'GET' && path === '/api/v1/tickets') {
@@ -256,6 +260,7 @@ export async function handleApiRequest(
 
       if (!action && method === 'GET') return await handleGetIncident(storage, id);
       if (!action && method === 'PATCH') return await handleUpdateIncident(storage, id, request);
+      if (!action && method === 'DELETE') return await handleDeleteIncident(storage, id, request);
       if (action === 'notes' && method === 'POST') return await handleAddNote(storage, id, request);
       if (action === 'logs' && method === 'POST') return await handleSubmitLogs(storage, id, request);
       if (action === 'triage' && method === 'POST') return await handleRunTriage(storage, env, id, request);

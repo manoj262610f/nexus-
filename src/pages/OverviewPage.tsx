@@ -98,6 +98,7 @@ export function OverviewPage({
   }
 
   const { metrics, charts, enterprise } = summary;
+  const isRealQBite = Boolean(enterprise?.realQBiteConnected);
   const services = enterprise?.services || [];
   const workflows = enterprise?.workflows || [];
   const healthyServicesCount = services.filter((s) => s.healthStatus === 'HEALTHY').length;
@@ -235,7 +236,13 @@ export function OverviewPage({
           <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-cyan-400">
             <span>{enterprise?.companyName || 'QBite – SVCE Smart Cafe'} COMMAND CENTER</span>
             <span aria-hidden="true">·</span>
-            <span className="text-amber-300">SIMULATION MODE (REAL QBITE NOT CONNECTED)</span>
+            <span className={isRealQBite ? 'text-emerald-300' : 'text-amber-300'}>
+              {isRealQBite
+                ? 'REAL QBITE CONNECTED (READ-ONLY TELEMETRY)'
+                : enterprise?.integrationMode === 'REAL_QBITE'
+                  ? 'REAL QBITE MODE (VERIFY CONNECTION)'
+                  : 'SIMULATION SANDBOX · FIRESTORE PERSISTENCE'}
+            </span>
             <span aria-hidden="true">·</span>
             <span className="text-slate-300">
               STATE: {enterprise ? environmentModeLabel(enterprise.environmentMode) : 'INCIDENT ACTIVE'}
@@ -245,8 +252,9 @@ export function OverviewPage({
             Detect. Understand. Decide. Recover. Verify.
           </h2>
           <p className="text-xs text-slate-400 max-w-3xl">
-            Autonomous incident intelligence for QBite – SVCE Smart Cafe across Student, Kitchen Staff, and Admin
-            workflows. All telemetry, diagnostic logs, and recovery executions operate strictly on synthetic simulation state.
+            {isRealQBite
+              ? 'Autonomous incident intelligence for QBite – SVCE Smart Cafe across Student, Kitchen Staff, and Admin workflows. Live QBite telemetry and Cloud Firestore operational records are synchronized.'
+              : 'Autonomous incident intelligence for QBite – SVCE Smart Cafe across Student, Kitchen Staff, and Admin workflows. Incident records persist in Cloud Firestore while recovery executions remain safely sandboxed.'}
           </p>
         </div>
 
@@ -286,7 +294,10 @@ export function OverviewPage({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-white">
               <Activity className="w-4 h-4 text-cyan-400" />
-              <span>QBite Virtual Infrastructure (6 Services · Synthetic Telemetry)</span>
+              <span>
+                QBite Virtual Infrastructure ({services.length} Services ·{' '}
+                {isRealQBite ? 'Live Read-Only Mapped' : 'Sandbox Telemetry'})
+              </span>
             </div>
             <div className="flex flex-wrap items-center gap-4 text-xs">
               <button
@@ -480,35 +491,57 @@ export function OverviewPage({
           </div>
 
           <div className="divide-y divide-slate-800/80">
-            {summary.recentIncidents.map((inc) => (
-              <div key={inc.id} className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('incidents', inc.id)}
-                  className="min-w-0 text-left hover:opacity-90"
-                >
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                    <span className="font-mono text-cyan-400">{inc.id}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className={`font-medium ${severityTextClass(inc.severity)}`}>{inc.severity}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono text-slate-300">{inc.affectedService}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className={statusTextClass(inc.status)}>{statusLabel(inc.status)}</span>
-                  </div>
-                  <p className="text-sm font-medium text-slate-100 mt-0.5 truncate">{inc.title}</p>
-                </button>
-                <div className="flex items-center gap-2 shrink-0">
+            {summary.recentIncidents.length === 0 ? (
+              <div className="py-8 text-center space-y-2 text-xs text-slate-400">
+                <p>No active incidents in Firestore yet.</p>
+                <div className="flex items-center justify-center gap-2">
                   <button
                     type="button"
-                    onClick={() => onNavigate('investigation', inc.id)}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-[#070B14] hover:border-violet-500/50 text-xs text-slate-200 whitespace-nowrap"
+                    onClick={() => onNavigate('incidents')}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium"
                   >
-                    Investigate
+                    Create Incident
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('scenarios')}
+                    className="px-3 py-1.5 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-slate-200"
+                  >
+                    Open Injection Lab
                   </button>
                 </div>
               </div>
-            ))}
+            ) : (
+              summary.recentIncidents.map((inc) => (
+                <div key={inc.id} className="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('incidents', inc.id)}
+                    className="min-w-0 text-left hover:opacity-90"
+                  >
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                      <span className="font-mono text-cyan-400">{inc.id}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className={`font-medium ${severityTextClass(inc.severity)}`}>{inc.severity}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono text-slate-300">{inc.affectedService}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className={statusTextClass(inc.status)}>{statusLabel(inc.status)}</span>
+                    </div>
+                    <p className="text-sm font-medium text-slate-100 mt-0.5 truncate">{inc.title}</p>
+                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('investigation', inc.id)}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-700 bg-[#070B14] hover:border-violet-500/50 text-xs text-slate-200 whitespace-nowrap"
+                    >
+                      Investigate
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
 

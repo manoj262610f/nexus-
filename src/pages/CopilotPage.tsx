@@ -19,12 +19,16 @@ export function CopilotPage({
   onSelectIncident,
   onNavigate,
 }: CopilotPageProps) {
-  const targetId = selectedIncidentId || incidents[0]?.id || 'INC-QB001';
+  const targetId = selectedIncidentId || incidents[0]?.id || '';
   const [analysis, setAnalysis] = useState<IncidentAnalysisData | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!targetId) return;
+    if (!targetId) {
+      setAnalysis(null);
+      setAnalysisError(null);
+      return;
+    }
     let active = true;
     setAnalysisError(null);
     nexusApi
@@ -65,21 +69,27 @@ export function CopilotPage({
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <select
             value={targetId}
+            disabled={incidents.length === 0}
             onChange={(e) => onSelectIncident(e.target.value)}
             aria-label="Select Copilot Incident Context"
-            className="rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-slate-100"
+            className="rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-slate-100 disabled:opacity-50"
           >
-            {incidents.map((inc) => (
-              <option key={inc.id} value={inc.id}>
-                {inc.id} [{inc.affectedService}] — {inc.title.slice(0, 44)}
-              </option>
-            ))}
+            {incidents.length === 0 ? (
+              <option value="">No active incidents in Firestore</option>
+            ) : (
+              incidents.map((inc) => (
+                <option key={inc.id} value={inc.id}>
+                  {inc.id} [{inc.affectedService}] — {inc.title.slice(0, 44)}
+                </option>
+              ))
+            )}
           </select>
 
           <button
             type="button"
-            onClick={() => onNavigate('investigation', targetId)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 text-violet-200"
+            disabled={!targetId}
+            onClick={() => targetId && onNavigate('investigation', targetId)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 text-violet-200 disabled:opacity-50"
           >
             <Brain className="w-3.5 h-3.5" />
             <span>Open Full Investigation</span>
@@ -123,7 +133,33 @@ export function CopilotPage({
         </div>
       )}
 
-      <CopilotPanel incidentId={targetId} hasReport={hasReport} />
+      {!targetId ? (
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-10 text-center space-y-3">
+          <Bot className="w-8 h-8 text-violet-400 mx-auto" />
+          <h3 className="text-base font-semibold text-white">No Incident Selected for Copilot Grounding</h3>
+          <p className="text-xs text-slate-400 max-w-md mx-auto">
+            Create an incident in Incident Explorer or inject a QBite scenario in the Injection Lab to start querying evidence.
+          </p>
+          <div className="flex items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('incidents')}
+              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white"
+            >
+              Open Incident Explorer
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('scenarios')}
+              className="px-4 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-xs text-slate-200"
+            >
+              Open Injection Lab
+            </button>
+          </div>
+        </div>
+      ) : (
+        <CopilotPanel incidentId={targetId} hasReport={hasReport} />
+      )}
     </div>
   );
 }

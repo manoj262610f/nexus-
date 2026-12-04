@@ -5,10 +5,12 @@ import {
   Plus,
   RotateCcw,
   ShieldAlert,
+  Trash2,
   Wrench,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { ConfirmModal } from '../components/ConfirmModal';
 import { nexusApi } from '../services/api';
 import type { NavTab } from '../types/nav';
 import type {
@@ -52,6 +54,8 @@ export function RunbookLibraryPage({
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingExistingId, setEditingExistingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   // Editor form fields
   const [name, setName] = useState('');
@@ -179,6 +183,21 @@ export function RunbookLibraryPage({
 
   const selected = runbooks.find((r) => r.id === selectedId) || runbooks[0] || null;
 
+  const handleDeleteRunbook = async () => {
+    if (!selected) return;
+    setDeleting(true);
+    try {
+      await nexusApi.deleteRunbook(selected.id, operatorName);
+      setDeleteConfirmOpen(false);
+      onToast('success', `Deleted Runbook ${selected.id}`);
+      await loadRunbooks();
+    } catch (err) {
+      onToast('error', 'Failed to delete runbook', err instanceof Error ? err.message : undefined);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Header */}
@@ -260,7 +279,7 @@ export function RunbookLibraryPage({
                   <p className="text-slate-300 mt-1 leading-relaxed">{selected.description}</p>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={() => openEditModal(selected)}
@@ -268,6 +287,14 @@ export function RunbookLibraryPage({
                   >
                     <Edit3 className="w-3.5 h-3.5 text-cyan-400" />
                     <span>Edit Runbook</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteConfirmOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-200"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete</span>
                   </button>
                   <button
                     type="button"
@@ -529,6 +556,17 @@ export function RunbookLibraryPage({
           </form>
         </div>
       )}
+
+      <ConfirmModal
+        open={deleteConfirmOpen}
+        title={`Delete Runbook ${selected?.id || ''}?`}
+        description="This permanently removes this recovery runbook from Cloud Firestore and logs an audit entry."
+        confirmLabel="Delete Runbook"
+        destructive
+        busy={deleting}
+        onConfirm={() => void handleDeleteRunbook()}
+        onCancel={() => setDeleteConfirmOpen(false)}
+      />
     </div>
   );
 }

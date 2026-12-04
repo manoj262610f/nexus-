@@ -126,7 +126,7 @@ export function InvestigationPage({
 
   const handleInvestigate = async (useDemoFallback = false) => {
     if (investigating) return;
-    if (!targetId || !/^[A-Za-z0-9_-]{3,40}$/.test(targetId)) {
+    if (!targetId || !/^[A-Za-z0-9_-]{3,64}$/.test(targetId)) {
       const validationMsg = 'Please select a valid incident before starting an investigation.';
       setInvestigationError(validationMsg);
       onToast('error', 'Invalid Incident Selection', validationMsg);

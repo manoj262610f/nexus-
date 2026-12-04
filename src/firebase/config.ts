@@ -5,7 +5,10 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const NEXUS_FIRESTORE_DATABASE_ID =
+  import.meta.env.VITE_NEXUS_FIREBASE_DATABASE_ID || 'ai-studio-nexus';
+
+export const db = getFirestore(app, NEXUS_FIRESTORE_DATABASE_ID);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -13,7 +16,7 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 export const firebaseMetadata = {
   projectId: firebaseConfig.projectId,
   authDomain: firebaseConfig.authDomain,
-  firestoreDatabaseId: firebaseConfig.firestoreDatabaseId,
+  firestoreDatabaseId: NEXUS_FIRESTORE_DATABASE_ID,
 };
 
 export async function testConnection(): Promise<boolean> {

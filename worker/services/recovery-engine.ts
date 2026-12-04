@@ -315,7 +315,7 @@ export async function generateRecoveryPlan(params: {
     incidentId: incident.id,
     investigationId: investigation?.id ?? null,
     actionType: chosenType,
-    actionName: runbook ? `${runbook.id}: ${runbook.name}` : blueprint.actionName,
+    actionName: (runbook ? `${runbook.id}: ${runbook.name}` : blueprint.actionName).slice(0, 240),
     actionDescription: runbook?.description || blueprint.actionDescription,
     expectedResult: runbook?.expectedResults || blueprint.expectedResult,
     rationale: recommendedReason,

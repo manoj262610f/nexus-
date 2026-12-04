@@ -15,7 +15,7 @@ import {
 import type { WorkerEnv } from '../worker/types/env';
 
 const NEXUS_PROJECT_ID = 'hypnic-factor-nlcf1';
-const NEXUS_DATABASE_ID = 'ai-studio-nexus-73f06e1c-b98d-46f6-97bb-34881026e5c2';
+const NEXUS_DATABASE_ID = 'ai-studio-nexus';
 const DOCS_PREFIX = `/v1/projects/${NEXUS_PROJECT_ID}/databases/${NEXUS_DATABASE_ID}/documents`;
 const JWKS_URL = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
 const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -394,12 +394,25 @@ function makeFirebaseClaims(overrides: Record<string, unknown> = {}) {
 }
 
 test('Cloud Firestore-Only Persistence & Security Suite', async (t) => {
-  await t.test('1. Starter Tier Admin ID-Token Pass-Through initializes, queries, and mutates named DB', async () => {
+  await t.test('1. Starter Tier ID-Token Pass-Through initializes structural collections and preserves Console docs', async () => {
     clearQBiteEventJwksCacheForTests();
     clearNexusFirestoreTokenCacheForTests();
     const { privateKey, publicJwk } = await generateRsaPairWithPkcs8Pem('kid-fs-admin');
     const adminJwt = await signFirebaseJwt(privateKey, 'kid-fs-admin', makeFirebaseClaims());
     const mock = new InMemoryFirestoreRestMock(adminJwt, 'unused-sa-token', publicJwk);
+
+    // Pre-seed a minimal Console-created document in nexus_incidents (missing id, timestamps, and optional fields)
+    const consoleDocKey = `projects/${NEXUS_PROJECT_ID}/databases/${NEXUS_DATABASE_ID}/documents/nexus_incidents/NjclVuHojvRM6MOHDEQp`;
+    mock.docs.set(consoleDocKey, {
+      name: consoleDocKey,
+      fields: {
+        title: { stringValue: 'Console kitchen display check' },
+        severity: { stringValue: 'high' },
+      },
+      createTime: '2026-12-03T10:00:00.000Z',
+      updateTime: '2026-12-03T10:05:00.000Z',
+    });
+
     const restore = mock.install();
 
     try {
@@ -410,15 +423,26 @@ test('Cloud Firestore-Only Persistence & Security Suite', async (t) => {
       );
 
       await storage.ensureInitialized();
-      const incidents = await storage.listIncidents();
-      assert.ok(incidents.length >= 6);
 
-      // Verify all seeded docs were written with REQUEST_TIME serverUpdatedAt transform on the named DB
-      const anyIncidentDoc = Array.from(mock.docs.values()).find((d) =>
-        d.name.includes(`/documents/nexus_incidents/${incidents[0].id}`)
+      // Structural collections initialized (nexus_state/default & nexus_runbooks) without seeding fake incidents
+      const stateDoc = mock.docs.get(
+        `projects/${NEXUS_PROJECT_ID}/databases/${NEXUS_DATABASE_ID}/documents/nexus_state/default`
       );
-      assert.ok(anyIncidentDoc);
-      assert.ok(anyIncidentDoc.fields.serverUpdatedAt);
+      assert.ok(stateDoc);
+      assert.ok(stateDoc.fields.serverUpdatedAt);
+      const runbooks = await storage.listRunbooks();
+      assert.ok(runbooks.length >= 9);
+
+      // Existing Console doc preserved untouched & tolerantly mapped without 'undefined' strings
+      const incidents = await storage.listIncidents();
+      assert.equal(incidents.length, 1);
+      assert.equal(incidents[0].id, 'NjclVuHojvRM6MOHDEQp');
+      assert.equal(incidents[0].title, 'Console kitchen display check');
+      assert.equal(incidents[0].severity, 'HIGH');
+      assert.equal(incidents[0].status, 'OPEN');
+      assert.equal(incidents[0].isDemo, false);
+      assert.equal(incidents[0].createdAt, '2026-12-03T10:00:00.000Z');
+      assert.ok(!JSON.stringify(incidents[0]).includes('undefined'));
 
       const nextId = await storage.nextIncidentId();
       assert.match(nextId, /^INC-\d+$/);
@@ -446,6 +470,13 @@ test('Cloud Firestore-Only Persistence & Security Suite', async (t) => {
       const bundle = await storage.getIncidentBundle(nextId);
       assert.ok(bundle);
       assert.equal(bundle.incident.id, nextId);
+
+      // resetDemoData resets demo scenarios while preserving non-demo / Console incidents
+      await storage.resetDemoData('manojreddy8022@gmail.com');
+      const afterReset = await storage.listIncidents();
+      assert.ok(afterReset.some((i) => i.id === 'NjclVuHojvRM6MOHDEQp'));
+      assert.ok(afterReset.some((i) => i.id === nextId));
+      assert.ok(afterReset.some((i) => i.id === 'INC-QB001'));
 
       assert.equal(await storage.setEnvironmentMode('NORMAL'), 'NORMAL');
       assert.equal(await storage.getEnvironmentMode(), 'NORMAL');
@@ -710,4 +741,211 @@ test('Cloud Firestore-Only Persistence & Security Suite', async (t) => {
       clearNexusFirestoreTokenCacheForTests();
     }
   });
+
+  await t.test('6. Mixed-case Console doc investigation/analysis and DELETE endpoints work end-to-end', async () => {
+    clearQBiteEventJwksCacheForTests();
+    clearNexusFirestoreTokenCacheForTests();
+    const { privateKey, publicJwk } = await generateRsaPairWithPkcs8Pem('kid-fs-crud');
+    const adminJwt = await signFirebaseJwt(privateKey, 'kid-fs-crud', makeFirebaseClaims());
+    const mock = new InMemoryFirestoreRestMock(adminJwt, 'unused-sa-token', publicJwk);
+
+    const consoleDocKey = `projects/${NEXUS_PROJECT_ID}/databases/${NEXUS_DATABASE_ID}/documents/nexus_incidents/NjclVuHojvRM6MOHDEQp`;
+    mock.docs.set(consoleDocKey, {
+      name: consoleDocKey,
+      fields: {
+        title: { stringValue: 'Console order latency alert' },
+        affectedService: { stringValue: 'order-api' },
+      },
+      createTime: '2026-12-03T12:00:00.000Z',
+      updateTime: '2026-12-03T12:00:00.000Z',
+    });
+
+    const restore = mock.install();
+    const env: WorkerEnv = {
+      ENVIRONMENT: 'production',
+      STORAGE_MODE: 'firestore',
+      NEXUS_FIREBASE_PROJECT_ID: NEXUS_PROJECT_ID,
+      NEXUS_FIREBASE_DATABASE_ID: NEXUS_DATABASE_ID,
+    };
+
+    try {
+      // Mixed-case Console incident works on investigate & analysis without uppercasing ID
+      const invRes = await workerEntry.fetch(
+        new Request('https://nexus.example.workers.dev/api/v1/incidents/NjclVuHojvRM6MOHDEQp/investigate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminJwt}` },
+          body: JSON.stringify({ actor: 'manojreddy8022@gmail.com', useDemoFallback: true }),
+        }),
+        env
+      );
+      assert.equal(invRes.status, 200);
+      const invJson = (await invRes.json()) as { success: boolean; data: { investigation: { incidentId: string } } };
+      assert.equal(invJson.success, true);
+      assert.equal(invJson.data.investigation.incidentId, 'NjclVuHojvRM6MOHDEQp');
+
+      const analysisRes = await workerEntry.fetch(
+        new Request('https://nexus.example.workers.dev/api/v1/incidents/NjclVuHojvRM6MOHDEQp/analysis', {
+          headers: { Authorization: `Bearer ${adminJwt}` },
+        }),
+        env
+      );
+      assert.equal(analysisRes.status, 200);
+      const analysisJson = (await analysisRes.json()) as { success: boolean; data: { incident: { id: string } } };
+      assert.equal(analysisJson.data.incident.id, 'NjclVuHojvRM6MOHDEQp');
+
+      // DELETE /api/v1/incidents/:id deletes incident + child investigation docs
+      const delIncRes = await workerEntry.fetch(
+        new Request('https://nexus.example.workers.dev/api/v1/incidents/NjclVuHojvRM6MOHDEQp', {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminJwt}` },
+          body: JSON.stringify({ actor: 'manojreddy8022@gmail.com' }),
+        }),
+        env
+      );
+      assert.equal(delIncRes.status, 200);
+      const delIncJson = (await delIncRes.json()) as { ok: boolean; deletedId: string };
+      assert.equal(delIncJson.ok, true);
+      assert.equal(delIncJson.deletedId, 'NjclVuHojvRM6MOHDEQp');
+      assert.equal(mock.docs.has(consoleDocKey), false);
+
+      // Create & DELETE /api/v1/runbooks/:id preserves custom runbook cleanup
+      const createRbRes = await workerEntry.fetch(
+        new Request('https://nexus.example.workers.dev/api/v1/runbooks', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminJwt}` },
+          body: JSON.stringify({
+            name: 'Temporary Smoke Runbook',
+            description: 'Verification test runbook',
+            category: 'APPLICATION',
+            actionType: 'SIMULATED_HEALTH_CHECK',
+            riskLevel: 'LOW',
+            targetServices: ['order-api'],
+            actor: 'manojreddy8022@gmail.com',
+          }),
+        }),
+        env
+      );
+      assert.equal(createRbRes.status, 201);
+      const createdRb = (await createRbRes.json()) as { runbook: { id: string } };
+
+      const delRbRes = await workerEntry.fetch(
+        new Request(`https://nexus.example.workers.dev/api/v1/runbooks/${createdRb.runbook.id}`, {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminJwt}` },
+          body: JSON.stringify({ actor: 'manojreddy8022@gmail.com' }),
+        }),
+        env
+      );
+      assert.equal(delRbRes.status, 200);
+      const delRbJson = (await delRbRes.json()) as { ok: boolean; deletedId: string };
+      assert.equal(delRbJson.ok, true);
+      assert.equal(delRbJson.deletedId, createdRb.runbook.id);
+    } finally {
+      restore();
+      clearQBiteEventJwksCacheForTests();
+      clearNexusFirestoreTokenCacheForTests();
+    }
+  });
+
+  await t.test('7. Predefined runbooks, recovery plans, triage escalation metadata, and INC-QB006 executions satisfy Firestore schema invariants', async () => {
+    clearQBiteEventJwksCacheForTests();
+    clearNexusFirestoreTokenCacheForTests();
+    const { privateKey, publicJwk } = await generateRsaPairWithPkcs8Pem('kid-fs-schema');
+    const adminJwt = await signFirebaseJwt(privateKey, 'kid-fs-schema', makeFirebaseClaims());
+    const mock = new InMemoryFirestoreRestMock(adminJwt, 'unused-sa-token', publicJwk);
+    const restore = mock.install();
+
+    try {
+      const storage = new FirestoreStorageAdapter(
+        { projectId: NEXUS_PROJECT_ID, databaseId: NEXUS_DATABASE_ID },
+        { NEXUS_FIREBASE_PROJECT_ID: NEXUS_PROJECT_ID, NEXUS_FIREBASE_DATABASE_ID: NEXUS_DATABASE_ID },
+        { callerBearerToken: adminJwt }
+      );
+
+      await storage.ensureInitialized();
+      const runbooks = await storage.listRunbooks();
+      assert.ok(runbooks.length >= 9);
+      for (const rb of runbooks) {
+        assert.ok(rb.approvalPolicy.length <= 300, `Runbook ${rb.id} approvalPolicy exceeds 300 chars`);
+      }
+
+      // resetScenario('INC-QB006') normalizes exeQB6 (runbookId, cancelled, rolledBack, stepResults) & planQB6
+      const resetRes = await storage.resetScenario('INC-QB006', 'manojreddy8022@gmail.com');
+      assert.equal(resetRes.ok, true);
+      const qb6Bundle = await storage.getIncidentBundle('INC-QB006');
+      assert.ok(qb6Bundle);
+      assert.equal(qb6Bundle.executions.length, 1);
+      const exeDoc = mock.docs.get(
+        `projects/${NEXUS_PROJECT_ID}/databases/${NEXUS_DATABASE_ID}/documents/nexus_executions/EXE-DEMO-QB006`
+      );
+      assert.ok(exeDoc);
+      assert.ok('runbookId' in exeDoc.fields);
+      assert.ok('cancelled' in exeDoc.fields);
+      assert.ok('rolledBack' in exeDoc.fields);
+      assert.ok('stepResults' in exeDoc.fields);
+
+      // Triage escalation fields persist and map cleanly back from Firestore
+      await storage.addTriageResult({
+        id: 'TRI-SCHEMA-01',
+        incidentId: 'INC-QB006',
+        detectedIssue: 'Transient probe timeout',
+        category: 'NETWORK',
+        severity: 'LOW',
+        priority: 'P4',
+        affectedService: 'order-api',
+        businessImpact: 'None',
+        confidenceScore: 91,
+        evidenceSummary: 'HTTP 200 OK recovered immediately',
+        recommendedNextAction: 'Monitor only',
+        recommendedRunbookId: 'RB-005',
+        escalationLevel: 'L1_MONITOR',
+        escalationReason: 'Low-severity transient anomaly',
+        troubleshootingSteps: ['Verify /healthz readiness'],
+        provider: 'DEMO_DETERMINISTIC',
+        autoProcessed: true,
+        createdAt: new Date().toISOString(),
+      });
+      const triages = await storage.listTriageResults('INC-QB006');
+      const savedTriage = triages.find((x) => x.id === 'TRI-SCHEMA-01');
+      assert.ok(savedTriage);
+      assert.equal(savedTriage.escalationLevel, 'L1_MONITOR');
+      assert.equal(savedTriage.escalationReason, 'Low-severity transient anomaly');
+      assert.deepEqual(savedTriage.troubleshootingSteps, ['Verify /healthz readiness']);
+
+      // Recovery plan with long actionName & runbookId/runbookName clamps cleanly
+      await storage.addRecoveryPlan({
+        id: 'PLAN-SCHEMA-01',
+        incidentId: 'INC-QB006',
+        investigationId: null,
+        actionType: 'SIMULATED_MONITOR_ONLY',
+        actionName: `RB-005: ${'A'.repeat(260)}`,
+        actionDescription: 'Monitor canary probe',
+        expectedResult: 'Service stays healthy',
+        rationale: 'Transient probe only',
+        riskLevel: 'LOW',
+        requiredPermissions: 'SRE_OPERATOR',
+        preChecks: ['Verify HTTP 200'],
+        postChecks: ['Confirm error rate < 1%'],
+        steps: [{ order: 1, title: 'Observe', detail: 'Wait 60s' }],
+        rollbackRecommendation: 'None',
+        approvalRequired: true,
+        runbookId: 'RB-005',
+        runbookName: 'Transient Monitor Only',
+        planHash: 'hash-schema-01',
+        status: 'PENDING_APPROVAL',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      const savedPlan = await storage.getRecoveryPlan('PLAN-SCHEMA-01');
+      assert.ok(savedPlan);
+      assert.equal(savedPlan.actionName.length, 240);
+      assert.equal(savedPlan.runbookId, 'RB-005');
+      assert.equal(savedPlan.runbookName, 'Transient Monitor Only');
+    } finally {
+      restore();
+      clearQBiteEventJwksCacheForTests();
+      clearNexusFirestoreTokenCacheForTests();
+    }
+  });
 });
+

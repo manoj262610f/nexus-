@@ -396,6 +396,36 @@ function docIdFromName(name: string): string {
   return parts[parts.length - 1] || name;
 }
 
+const VALID_INCIDENT_CATEGORIES = new Set([
+  'APPLICATION',
+  'DATABASE',
+  'NETWORK',
+  'SERVER',
+  'SECURITY',
+  'CLOUD',
+  'STORAGE',
+  'OTHER',
+]);
+const VALID_INCIDENT_SEVERITIES = new Set(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
+const VALID_INCIDENT_STATUSES = new Set([
+  'OPEN',
+  'INVESTIGATING',
+  'AWAITING_APPROVAL',
+  'RESOLVING',
+  'RESOLVED',
+  'CLOSED',
+  'FAILED',
+]);
+
+function nonEmptyStr(val: unknown): string | null {
+  return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
+}
+
+interface FirestoreDocMeta {
+  createTime?: string;
+  updateTime?: string;
+}
+
 interface StateDocument {
   id: 'default';
   environmentMode: SimulationEnvironmentMode;
@@ -543,7 +573,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     collectionName: string,
     docId: string,
     purpose: 'interactive' | 'service' = 'interactive'
-  ): Promise<{ id: string; data: Record<string, unknown>; updateTime?: string } | null> {
+  ): Promise<{ id: string; data: Record<string, unknown>; createTime?: string; updateTime?: string } | null> {
     const res = await this.requestFirestore(
       `/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
       { method: 'GET' },
@@ -562,6 +592,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     return {
       id: docIdFromName(doc.name),
       data: decodeFirestoreFields(doc.fields),
+      createTime: doc.createTime,
       updateTime: doc.updateTime,
     };
   }
@@ -569,8 +600,8 @@ export class FirestoreStorageAdapter implements StorageAdapter {
   private async listCollection(
     collectionName: string,
     opts?: { pageSize?: number; maskFields?: string[]; purpose?: 'interactive' | 'service' }
-  ): Promise<{ id: string; data: Record<string, unknown>; updateTime?: string }[]> {
-    const all: { id: string; data: Record<string, unknown>; updateTime?: string }[] = [];
+  ): Promise<{ id: string; data: Record<string, unknown>; createTime?: string; updateTime?: string }[]> {
+    const all: { id: string; data: Record<string, unknown>; createTime?: string; updateTime?: string }[] = [];
     let pageToken: string | undefined;
     const purpose = opts?.purpose ?? 'interactive';
 
@@ -602,6 +633,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
         all.push({
           id: docIdFromName(d.name),
           data: decodeFirestoreFields(d.fields),
+          createTime: d.createTime,
           updateTime: d.updateTime,
         });
       }
@@ -620,7 +652,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     limit?: number;
     selectFields?: string[];
     purpose?: 'interactive' | 'service';
-  }): Promise<{ id: string; data: Record<string, unknown>; updateTime?: string }[]> {
+  }): Promise<{ id: string; data: Record<string, unknown>; createTime?: string; updateTime?: string }[]> {
     const structuredQuery: Record<string, unknown> = {
       from: [{ collectionId: params.collectionId }],
     };
@@ -679,6 +711,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
       .map((r) => ({
         id: docIdFromName(r.document!.name),
         data: decodeFirestoreFields(r.document!.fields),
+        createTime: r.document!.createTime,
         updateTime: r.document!.updateTime,
       }));
   }
@@ -822,13 +855,33 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     if (this.initialized) return;
     if (!this.initPromise) {
       this.initPromise = (async () => {
-        const existing = await this.listCollection('nexus_incidents', {
-          pageSize: 1,
-          maskFields: ['id'],
-        });
-        if (existing.length === 0) {
-          const bundle = await createDemoSeedBundle();
-          await this.commitWrites(this.buildSeedWrites(bundle));
+        const [existingState, existingRunbooks] = await Promise.all([
+          this.getDoc('nexus_state', 'default'),
+          this.listCollection('nexus_runbooks', { pageSize: 1, maskFields: ['id'] }),
+        ]);
+
+        const writes: FirestoreCommitWrite[] = [];
+        if (!existingState) {
+          const stateDoc: StateDocument = {
+            id: 'default',
+            environmentMode: 'INCIDENT',
+            integrationMode: 'SIMULATION',
+            lastIntegrationTest: null,
+            updatedAt: new Date().toISOString(),
+          };
+          writes.push(
+            this.buildUpsertWrite('nexus_state', 'default', stateDoc as unknown as Record<string, unknown>)
+          );
+        }
+        if (existingRunbooks.length === 0) {
+          for (const rb of PREDEFINED_RUNBOOKS) {
+            writes.push(
+              this.buildUpsertWrite('nexus_runbooks', rb.id, rb as unknown as Record<string, unknown>)
+            );
+          }
+        }
+        if (writes.length > 0) {
+          await this.commitWrites(writes);
         }
         this.initialized = true;
       })();
@@ -842,7 +895,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
   }
 
   public async resetDemoData(actor: string): Promise<void> {
-    const collectionsToClear = [
+    const childCollectionsToClear = [
       'nexus_tickets',
       'nexus_triage_results',
       'nexus_executions',
@@ -851,29 +904,46 @@ export class FirestoreStorageAdapter implements StorageAdapter {
       'nexus_investigations',
       'nexus_diagnostic_logs',
       'nexus_incident_notes',
-      'nexus_incidents',
     ];
 
-    const docLists = await Promise.all(
-      collectionsToClear.map((col) => this.listCollection(col, { pageSize: 300, maskFields: ['id'] }))
+    const [existingIncidents, childDocLists, bundle] = await Promise.all([
+      this.listCollection('nexus_incidents', { pageSize: 300, maskFields: ['id', 'isDemo'] }),
+      Promise.all(
+        childCollectionsToClear.map((col) =>
+          this.listCollection(col, { pageSize: 300, maskFields: ['id', 'incidentId'] })
+        )
+      ),
+      createDemoSeedBundle(),
+    ]);
+
+    const seedIncidentIds = new Set(bundle.incidents.map((inc) => inc.id));
+    const demoIncidentIdsToClear = new Set(
+      existingIncidents
+        .filter((doc) => doc.data.isDemo === true || seedIncidentIds.has(doc.id))
+        .map((doc) => doc.id)
     );
 
     const deleteWrites: FirestoreCommitWrite[] = [];
-    collectionsToClear.forEach((col, idx) => {
-      for (const doc of docLists[idx]) {
-        deleteWrites.push(this.buildDeleteWrite(col, doc.id));
+    for (const id of demoIncidentIdsToClear) {
+      deleteWrites.push(this.buildDeleteWrite('nexus_incidents', id));
+    }
+    childCollectionsToClear.forEach((col, idx) => {
+      for (const doc of childDocLists[idx]) {
+        const linkedIncidentId = nonEmptyStr(doc.data.incidentId);
+        if (linkedIncidentId && demoIncidentIdsToClear.has(linkedIncidentId)) {
+          deleteWrites.push(this.buildDeleteWrite(col, doc.id));
+        }
       }
     });
 
-    const bundle = await createDemoSeedBundle();
     const seedWrites = this.buildSeedWrites(bundle);
     const resetAudit: AuditLogRecord = {
       id: `AUD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
       incidentId: null,
       eventType: 'DEMO_DATA_RESET',
       actor,
-      description: 'Full QBite – SVCE Smart Cafe & NEXUS benchmark demo dataset reset in Cloud Firestore.',
-      metadata: { demoReset: true },
+      description: 'Full QBite – SVCE Smart Cafe & NEXUS benchmark demo dataset reset in Cloud Firestore; existing non-demo records preserved.',
+      metadata: { demoReset: true, preservedNonDemoCount: existingIncidents.length - demoIncidentIdsToClear.size },
       createdAt: new Date().toISOString(),
     };
 
@@ -1203,28 +1273,58 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     await this.saveStateDoc({ lastIntegrationTest: result });
   }
 
-  private mapIncident(data: Record<string, unknown>): Incident {
+  private mapIncident(docId: string, data: Record<string, unknown>, meta?: FirestoreDocMeta): Incident {
+    const id = nonEmptyStr(data.id) || docId;
+    const title =
+      nonEmptyStr(data.title) ||
+      nonEmptyStr(data.name) ||
+      nonEmptyStr(data.subject) ||
+      `Incident ${docId}`;
+    const description =
+      nonEmptyStr(data.description) ||
+      nonEmptyStr(data.summary) ||
+      nonEmptyStr(data.message) ||
+      nonEmptyStr(data.details) ||
+      title;
+    const rawCat = String(data.category || '').trim().toUpperCase();
+    const category = (VALID_INCIDENT_CATEGORIES.has(rawCat) ? rawCat : 'APPLICATION') as Incident['category'];
+    const rawSev = String(data.severity || '').trim().toUpperCase();
+    const severity = (VALID_INCIDENT_SEVERITIES.has(rawSev) ? rawSev : 'MEDIUM') as Incident['severity'];
+    const rawStatus = String(data.status || '').trim().toUpperCase();
+    const status = (VALID_INCIDENT_STATUSES.has(rawStatus) ? rawStatus : 'OPEN') as Incident['status'];
+    const createdAt =
+      nonEmptyStr(data.createdAt) || meta?.createTime || meta?.updateTime || new Date().toISOString();
+    const updatedAt =
+      nonEmptyStr(data.updatedAt) || meta?.updateTime || meta?.createTime || createdAt;
+
     return {
-      id: String(data.id),
-      title: String(data.title),
-      description: String(data.description),
-      category: data.category as Incident['category'],
-      severity: data.severity as Incident['severity'],
-      status: data.status as Incident['status'],
-      affectedApplication: String(data.affectedApplication),
-      affectedService: String(data.affectedService),
-      environment: String(data.environment),
-      source: String(data.source),
-      reporter: String(data.reporter),
+      id,
+      title,
+      description,
+      category,
+      severity,
+      status,
+      affectedApplication:
+        nonEmptyStr(data.affectedApplication) ||
+        nonEmptyStr(data.application) ||
+        'QBite – SVCE Smart Cafe',
+      affectedService:
+        nonEmptyStr(data.affectedService) || nonEmptyStr(data.service) || 'order-api',
+      environment: nonEmptyStr(data.environment) || 'production',
+      source: nonEmptyStr(data.source) || 'Cloud Firestore',
+      reporter:
+        nonEmptyStr(data.reporter) ||
+        nonEmptyStr(data.author) ||
+        'System / Firestore Console',
       isDemo: Boolean(data.isDemo),
       syntheticTelemetry:
         data.syntheticTelemetry && typeof data.syntheticTelemetry === 'object'
           ? (data.syntheticTelemetry as Incident['syntheticTelemetry'])
           : null,
-      acknowledgedAt: typeof data.acknowledgedAt === 'string' ? data.acknowledgedAt : null,
-      resolvedAt: typeof data.resolvedAt === 'string' ? data.resolvedAt : null,
-      createdAt: String(data.createdAt),
-      updatedAt: String(data.updatedAt),
+      acknowledgedAt: nonEmptyStr(data.acknowledgedAt),
+      resolvedAt: nonEmptyStr(data.resolvedAt),
+      createdAt,
+      updatedAt,
     };
   }
 
@@ -1232,14 +1332,14 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     await this.ensureInitialized();
     const docs = await this.listCollection('nexus_incidents');
     return docs
-      .map((d) => this.mapIncident(d.data))
+      .map((d) => this.mapIncident(d.id, d.data, { createTime: d.createTime, updateTime: d.updateTime }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
   public async getIncident(id: string): Promise<Incident | null> {
     await this.ensureInitialized();
     const doc = await this.getDoc('nexus_incidents', id);
-    return doc ? this.mapIncident(doc.data) : null;
+    return doc ? this.mapIncident(doc.id, doc.data, { createTime: doc.createTime, updateTime: doc.updateTime }) : null;
   }
 
   public async getIncidentBundle(id: string): Promise<IncidentDetailBundle | null> {
@@ -1265,11 +1365,11 @@ export class FirestoreStorageAdapter implements StorageAdapter {
 
     const notes: IncidentNote[] = notesDocs
       .map((d) => ({
-        id: String(d.data.id),
-        incidentId: String(d.data.incidentId),
-        author: String(d.data.author),
-        content: String(d.data.content),
-        createdAt: String(d.data.createdAt),
+        id: nonEmptyStr(d.data.id) || d.id,
+        incidentId: nonEmptyStr(d.data.incidentId) || id,
+        author: nonEmptyStr(d.data.author) || 'NEXUS Operator',
+        content: nonEmptyStr(d.data.content) || '',
+        createdAt: nonEmptyStr(d.data.createdAt) || d.createTime || d.updateTime || new Date().toISOString(),
       }))
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
@@ -1329,18 +1429,27 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     return updated;
   }
 
+  public async deleteIncident(id: string): Promise<boolean> {
+    await this.ensureInitialized();
+    const existing = await this.getDoc('nexus_incidents', id);
+    if (!existing) return false;
+    const cleanupWrites = await this.collectIncidentCleanupWrites(id);
+    await this.commitWrites(cleanupWrites);
+    return true;
+  }
+
   public async addNote(note: IncidentNote): Promise<void> {
     await this.commitWrites([
       this.buildUpsertWrite('nexus_incident_notes', note.id, note as unknown as Record<string, unknown>),
     ]);
   }
 
-  private mapLog(data: Record<string, unknown>): DiagnosticLogRecord {
+  private mapLog(docId: string, data: Record<string, unknown>, meta?: FirestoreDocMeta): DiagnosticLogRecord {
     return {
-      id: String(data.id),
-      incidentId: String(data.incidentId),
-      sourceName: String(data.sourceName),
-      rawContent: String(data.rawContent),
+      id: nonEmptyStr(data.id) || docId,
+      incidentId: nonEmptyStr(data.incidentId) || '',
+      sourceName: nonEmptyStr(data.sourceName) || 'firestore-log-bundle.log',
+      rawContent: typeof data.rawContent === 'string' ? data.rawContent : '',
       parsedEntries: Array.isArray(data.parsedEntries)
         ? (data.parsedEntries as DiagnosticLogRecord['parsedEntries'])
         : [],
@@ -1348,8 +1457,8 @@ export class FirestoreStorageAdapter implements StorageAdapter {
       entryCount: Number(data.entryCount || 0),
       errorCount: Number(data.errorCount || 0),
       warningCount: Number(data.warningCount || 0),
-      submittedBy: String(data.submittedBy),
-      createdAt: String(data.createdAt),
+      submittedBy: nonEmptyStr(data.submittedBy) || 'NEXUS Operator',
+      createdAt: nonEmptyStr(data.createdAt) || meta?.createTime || meta?.updateTime || new Date().toISOString(),
     };
   }
 
@@ -1363,7 +1472,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
         })
       : await this.listCollection('nexus_diagnostic_logs');
     return docs
-      .map((d) => this.mapLog(d.data))
+      .map((d) => this.mapLog(d.id, d.data, { createTime: d.createTime, updateTime: d.updateTime }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
@@ -1373,24 +1482,24 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     ]);
   }
 
-  private mapInvestigation(data: Record<string, unknown>): InvestigationRecord {
+  private mapInvestigation(docId: string, data: Record<string, unknown>, meta?: FirestoreDocMeta): InvestigationRecord {
     return ensureCompleteInvestigationRecord({
-      id: String(data.id),
-      incidentId: String(data.incidentId),
-      provider: data.provider as InvestigationRecord['provider'],
-      engineName: String(data.engineName || 'NEXUS AI'),
-      modelName: String(data.modelName),
-      status: data.status as InvestigationRecord['status'],
-      apiStatus: (data.apiStatus as InvestigationRecord['apiStatus']) || 'SUCCESS',
-      apiStatusDetail: String(data.apiStatusDetail || ''),
+      id: nonEmptyStr(data.id) || docId,
+      incidentId: nonEmptyStr(data.incidentId) || '',
+      provider: (nonEmptyStr(data.provider) as InvestigationRecord['provider']) || 'DEMO_DETERMINISTIC',
+      engineName: nonEmptyStr(data.engineName) || 'NEXUS AI',
+      modelName: nonEmptyStr(data.modelName) || 'gemini-4-hydrogen',
+      status: (nonEmptyStr(data.status) as InvestigationRecord['status']) || 'COMPLETED',
+      apiStatus: (nonEmptyStr(data.apiStatus) as InvestigationRecord['apiStatus']) || 'SUCCESS',
+      apiStatusDetail: nonEmptyStr(data.apiStatusDetail) || '',
       fallbackUsed: Boolean(data.fallbackUsed),
       logsAnalyzedCount: Number(data.logsAnalyzedCount || 0),
       logBundlesCount: Number(data.logBundlesCount || 0),
       evidenceCompleteness:
-        (data.evidenceCompleteness as InvestigationRecord['evidenceCompleteness']) || 'PARTIAL',
+        (nonEmptyStr(data.evidenceCompleteness) as InvestigationRecord['evidenceCompleteness']) || 'PARTIAL',
       stages: Array.isArray(data.stages) ? (data.stages as InvestigationRecord['stages']) : [],
       report: (data.report || {}) as InvestigationRecord['report'],
-      createdAt: String(data.createdAt),
+      createdAt: nonEmptyStr(data.createdAt) || meta?.createTime || meta?.updateTime || new Date().toISOString(),
     });
   }
 
@@ -1404,7 +1513,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
         })
       : await this.listCollection('nexus_investigations');
     return docs
-      .map((d) => this.mapInvestigation(d.data))
+      .map((d) => this.mapInvestigation(d.id, d.data, { createTime: d.createTime, updateTime: d.updateTime }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
@@ -1419,27 +1528,30 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     ]);
   }
 
-  private mapPlan(data: Record<string, unknown>): RecoveryPlan {
+  private mapPlan(docId: string, data: Record<string, unknown>, meta?: FirestoreDocMeta): RecoveryPlan {
+    const createdAt = nonEmptyStr(data.createdAt) || meta?.createTime || meta?.updateTime || new Date().toISOString();
     return {
-      id: String(data.id),
-      incidentId: String(data.incidentId),
-      investigationId: typeof data.investigationId === 'string' ? data.investigationId : null,
-      actionType: data.actionType as RecoveryPlan['actionType'],
-      actionName: String(data.actionName),
-      actionDescription: String(data.actionDescription),
-      expectedResult: String(data.expectedResult),
-      rationale: String(data.rationale),
-      riskLevel: data.riskLevel as RecoveryPlan['riskLevel'],
-      requiredPermissions: String(data.requiredPermissions),
+      id: nonEmptyStr(data.id) || docId,
+      incidentId: nonEmptyStr(data.incidentId) || '',
+      investigationId: nonEmptyStr(data.investigationId),
+      actionType: (nonEmptyStr(data.actionType) as RecoveryPlan['actionType']) || 'SIMULATED_HEALTH_CHECK',
+      actionName: nonEmptyStr(data.actionName) || 'Simulated Recovery Plan',
+      actionDescription: nonEmptyStr(data.actionDescription) || '',
+      expectedResult: nonEmptyStr(data.expectedResult) || '',
+      rationale: nonEmptyStr(data.rationale) || '',
+      riskLevel: (nonEmptyStr(data.riskLevel) as RecoveryPlan['riskLevel']) || 'LOW',
+      requiredPermissions: nonEmptyStr(data.requiredPermissions) || 'SRE Operator',
       preChecks: Array.isArray(data.preChecks) ? data.preChecks.map(String) : [],
       postChecks: Array.isArray(data.postChecks) ? data.postChecks.map(String) : [],
       steps: Array.isArray(data.steps) ? (data.steps as RecoveryPlan['steps']) : [],
-      rollbackRecommendation: String(data.rollbackRecommendation),
+      rollbackRecommendation: nonEmptyStr(data.rollbackRecommendation) || '',
       approvalRequired: data.approvalRequired !== false,
-      planHash: String(data.planHash),
-      status: data.status as RecoveryPlan['status'],
-      createdAt: String(data.createdAt),
-      updatedAt: String(data.updatedAt),
+      planHash: nonEmptyStr(data.planHash) || '',
+      runbookId: nonEmptyStr(data.runbookId),
+      runbookName: nonEmptyStr(data.runbookName),
+      status: (nonEmptyStr(data.status) as RecoveryPlan['status']) || 'DRAFT',
+      createdAt,
+      updatedAt: nonEmptyStr(data.updatedAt) || meta?.updateTime || createdAt,
     };
   }
 
@@ -1453,13 +1565,13 @@ export class FirestoreStorageAdapter implements StorageAdapter {
         })
       : await this.listCollection('nexus_recovery_plans');
     return docs
-      .map((d) => this.mapPlan(d.data))
+      .map((d) => this.mapPlan(d.id, d.data, { createTime: d.createTime, updateTime: d.updateTime }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
   public async getRecoveryPlan(planId: string): Promise<RecoveryPlan | null> {
     const doc = await this.getDoc('nexus_recovery_plans', planId);
-    return doc ? this.mapPlan(doc.data) : null;
+    return doc ? this.mapPlan(doc.id, doc.data, { createTime: doc.createTime, updateTime: doc.updateTime }) : null;
   }
 
   public async addRecoveryPlan(plan: RecoveryPlan): Promise<void> {
@@ -1491,21 +1603,23 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     ]);
   }
 
-  private mapApproval(data: Record<string, unknown>): ApprovalRecord {
+  private mapApproval(docId: string, data: Record<string, unknown>, meta?: FirestoreDocMeta): ApprovalRecord {
+    const requestedAt =
+      nonEmptyStr(data.requestedAt) || meta?.createTime || meta?.updateTime || new Date().toISOString();
     return {
-      id: String(data.id),
-      incidentId: String(data.incidentId),
-      recoveryPlanId: String(data.recoveryPlanId),
-      requestedAction: String(data.requestedAction),
-      riskLevel: data.riskLevel as ApprovalRecord['riskLevel'],
-      planHashAtRequest: String(data.planHashAtRequest),
-      status: data.status as ApprovalRecord['status'],
-      requestedBy: String(data.requestedBy),
-      requestedAt: String(data.requestedAt),
-      expiresAt: String(data.expiresAt),
-      decidedBy: typeof data.decidedBy === 'string' ? data.decidedBy : null,
-      decisionNote: typeof data.decisionNote === 'string' ? data.decisionNote : null,
-      decidedAt: typeof data.decidedAt === 'string' ? data.decidedAt : null,
+      id: nonEmptyStr(data.id) || docId,
+      incidentId: nonEmptyStr(data.incidentId) || '',
+      recoveryPlanId: nonEmptyStr(data.recoveryPlanId) || '',
+      requestedAction: nonEmptyStr(data.requestedAction) || 'Simulated Recovery',
+      riskLevel: (nonEmptyStr(data.riskLevel) as ApprovalRecord['riskLevel']) || 'LOW',
+      planHashAtRequest: nonEmptyStr(data.planHashAtRequest) || '',
+      status: (nonEmptyStr(data.status) as ApprovalRecord['status']) || 'PENDING',
+      requestedBy: nonEmptyStr(data.requestedBy) || 'NEXUS RECOVERY ORCHESTRATOR',
+      requestedAt,
+      expiresAt: nonEmptyStr(data.expiresAt) || requestedAt,
+      decidedBy: nonEmptyStr(data.decidedBy),
+      decisionNote: nonEmptyStr(data.decisionNote),
+      decidedAt: nonEmptyStr(data.decidedAt),
     };
   }
 
@@ -1519,13 +1633,13 @@ export class FirestoreStorageAdapter implements StorageAdapter {
         })
       : await this.listCollection('nexus_approvals');
     return docs
-      .map((d) => this.mapApproval(d.data))
+      .map((d) => this.mapApproval(d.id, d.data, { createTime: d.createTime, updateTime: d.updateTime }))
       .sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
   }
 
   public async getApproval(approvalId: string): Promise<ApprovalRecord | null> {
     const doc = await this.getDoc('nexus_approvals', approvalId);
-    return doc ? this.mapApproval(doc.data) : null;
+    return doc ? this.mapApproval(doc.id, doc.data, { createTime: doc.createTime, updateTime: doc.updateTime }) : null;
   }
 
   public async addApproval(approval: ApprovalRecord): Promise<void> {
@@ -1555,20 +1669,21 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     ]);
   }
 
-  private mapExecution(data: Record<string, unknown>): ExecutionRecord {
+  private mapExecution(docId: string, data: Record<string, unknown>, meta?: FirestoreDocMeta): ExecutionRecord {
+    const startedAt = nonEmptyStr(data.startedAt) || meta?.createTime || meta?.updateTime || new Date().toISOString();
     return {
-      id: String(data.id),
-      incidentId: String(data.incidentId),
-      recoveryPlanId: String(data.recoveryPlanId),
-      approvalId: String(data.approvalId),
-      actionType: data.actionType as ExecutionRecord['actionType'],
-      runbookId: typeof data.runbookId === 'string' ? data.runbookId : null,
+      id: nonEmptyStr(data.id) || docId,
+      incidentId: nonEmptyStr(data.incidentId) || '',
+      recoveryPlanId: nonEmptyStr(data.recoveryPlanId) || '',
+      approvalId: nonEmptyStr(data.approvalId) || '',
+      actionType: (nonEmptyStr(data.actionType) as ExecutionRecord['actionType']) || 'SIMULATED_HEALTH_CHECK',
+      runbookId: nonEmptyStr(data.runbookId),
       simulated: true,
-      status: data.status as ExecutionRecord['status'],
+      status: (nonEmptyStr(data.status) as ExecutionRecord['status']) || 'SUCCESS',
       cancelled: Boolean(data.cancelled),
       rolledBack: Boolean(data.rolledBack),
-      startedAt: String(data.startedAt),
-      completedAt: String(data.completedAt),
+      startedAt,
+      completedAt: nonEmptyStr(data.completedAt) || meta?.updateTime || startedAt,
       stepResults: Array.isArray(data.stepResults)
         ? (data.stepResults as ExecutionRecord['stepResults'])
         : [],
@@ -1589,14 +1704,14 @@ export class FirestoreStorageAdapter implements StorageAdapter {
         })
       : await this.listCollection('nexus_executions');
     return docs
-      .map((d) => this.mapExecution(d.data))
+      .map((d) => this.mapExecution(d.id, d.data, { createTime: d.createTime, updateTime: d.updateTime }))
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   }
 
   public async getExecution(executionId: string): Promise<ExecutionRecord | null> {
     await this.ensureInitialized();
     const doc = await this.getDoc('nexus_executions', executionId);
-    return doc ? this.mapExecution(doc.data) : null;
+    return doc ? this.mapExecution(doc.id, doc.data, { createTime: doc.createTime, updateTime: doc.updateTime }) : null;
   }
 
   public async addExecution(execution: ExecutionRecord): Promise<void> {
@@ -1634,12 +1749,13 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     ]);
   }
 
-  private mapRunbook(data: Record<string, unknown>): RunbookRecord {
+  private mapRunbook(docId: string, data: Record<string, unknown>, meta?: FirestoreDocMeta): RunbookRecord {
+    const id = nonEmptyStr(data.id) || docId;
     return {
-      id: String(data.id),
-      name: String(data.name),
-      description: String(data.description),
-      category: data.category as RunbookRecord['category'],
+      id,
+      name: nonEmptyStr(data.name) || `Runbook ${id}`,
+      description: nonEmptyStr(data.description) || '',
+      category: (nonEmptyStr(data.category) as RunbookRecord['category']) || 'APPLICATION',
       targetServices: Array.isArray(data.targetServices) ? data.targetServices.map(String) : [],
       triggerConditions: Array.isArray(data.triggerConditions) ? data.triggerConditions.map(String) : [],
       preconditions: Array.isArray(data.preconditions) ? data.preconditions.map(String) : [],
@@ -1647,30 +1763,34 @@ export class FirestoreStorageAdapter implements StorageAdapter {
       recoveryActions: Array.isArray(data.recoveryActions)
         ? (data.recoveryActions as RunbookRecord['recoveryActions'])
         : [],
-      actionType: data.actionType as RunbookRecord['actionType'],
-      riskLevel: data.riskLevel as RunbookRecord['riskLevel'],
-      approvalPolicy: data.approvalPolicy as RunbookRecord['approvalPolicy'],
-      expectedResults: String(data.expectedResults),
+      actionType: (nonEmptyStr(data.actionType) as RunbookRecord['actionType']) || 'SIMULATED_HEALTH_CHECK',
+      riskLevel: (nonEmptyStr(data.riskLevel) as RunbookRecord['riskLevel']) || 'LOW',
+      approvalPolicy: (nonEmptyStr(data.approvalPolicy) as RunbookRecord['approvalPolicy']) || 'Requires Human Approval',
+      expectedResults: nonEmptyStr(data.expectedResults) || '',
       verificationCriteria: Array.isArray(data.verificationCriteria)
         ? data.verificationCriteria.map(String)
         : [],
-      rollbackInstructions: String(data.rollbackInstructions),
+      rollbackInstructions: nonEmptyStr(data.rollbackInstructions) || '',
       isCustom: Boolean(data.isCustom),
-      updatedAt: String(data.updatedAt),
+      updatedAt: nonEmptyStr(data.updatedAt) || meta?.updateTime || meta?.createTime || new Date().toISOString(),
     };
   }
 
   public async listRunbooks(): Promise<RunbookRecord[]> {
+    await this.ensureInitialized();
     const docs = await this.listCollection('nexus_runbooks');
     if (docs.length === 0) {
-      return PREDEFINED_RUNBOOKS.map((r) => ({ ...r }));
+      return [];
     }
-    return docs.map((d) => this.mapRunbook(d.data)).sort((a, b) => a.id.localeCompare(b.id));
+    return docs
+      .map((d) => this.mapRunbook(d.id, d.data, { createTime: d.createTime, updateTime: d.updateTime }))
+      .sort((a, b) => a.id.localeCompare(b.id));
   }
 
   public async getRunbook(id: string): Promise<RunbookRecord | null> {
+    await this.ensureInitialized();
     const doc = await this.getDoc('nexus_runbooks', id);
-    return doc ? this.mapRunbook(doc.data) : null;
+    return doc ? this.mapRunbook(doc.id, doc.data, { createTime: doc.createTime, updateTime: doc.updateTime }) : null;
   }
 
   public async saveRunbook(runbook: RunbookRecord): Promise<void> {
@@ -1679,24 +1799,31 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     ]);
   }
 
-  private mapTriage(data: Record<string, unknown>): AITriageResult {
+  public async deleteRunbook(id: string): Promise<boolean> {
+    await this.ensureInitialized();
+    const existing = await this.getDoc('nexus_runbooks', id);
+    if (!existing) return false;
+    await this.commitWrites([this.buildDeleteWrite('nexus_runbooks', id)]);
+    return true;
+  }
+
+  private mapTriage(docId: string, data: Record<string, unknown>, meta?: FirestoreDocMeta): AITriageResult {
     return {
-      id: String(data.id),
-      incidentId: String(data.incidentId),
-      detectedIssue: String(data.detectedIssue),
-      category: data.category as AITriageResult['category'],
-      severity: data.severity as AITriageResult['severity'],
-      priority: data.priority as AITriageResult['priority'],
-      affectedService: String(data.affectedService),
-      businessImpact: String(data.businessImpact),
+      id: nonEmptyStr(data.id) || docId,
+      incidentId: nonEmptyStr(data.incidentId) || '',
+      detectedIssue: nonEmptyStr(data.detectedIssue) || 'Operational anomaly',
+      category: (nonEmptyStr(data.category) as AITriageResult['category']) || 'APPLICATION',
+      severity: (nonEmptyStr(data.severity) as AITriageResult['severity']) || 'MEDIUM',
+      priority: (nonEmptyStr(data.priority) as AITriageResult['priority']) || 'P3',
+      affectedService: nonEmptyStr(data.affectedService) || 'order-api',
+      businessImpact: nonEmptyStr(data.businessImpact) || '',
       confidenceScore: Number(data.confidenceScore || 0),
-      evidenceSummary: String(data.evidenceSummary),
-      recommendedNextAction: String(data.recommendedNextAction),
-      recommendedRunbookId:
-        typeof data.recommendedRunbookId === 'string' ? data.recommendedRunbookId : null,
-      provider: data.provider as AITriageResult['provider'],
+      evidenceSummary: nonEmptyStr(data.evidenceSummary) || '',
+      recommendedNextAction: nonEmptyStr(data.recommendedNextAction) || '',
+      recommendedRunbookId: nonEmptyStr(data.recommendedRunbookId),
+      provider: (nonEmptyStr(data.provider) as AITriageResult['provider']) || 'DEMO_DETERMINISTIC',
       autoProcessed: Boolean(data.autoProcessed),
-      createdAt: String(data.createdAt),
+      createdAt: nonEmptyStr(data.createdAt) || meta?.createTime || meta?.updateTime || new Date().toISOString(),
     };
   }
 
@@ -1709,7 +1836,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
         })
       : await this.listCollection('nexus_triage_results');
     return docs
-      .map((d) => this.mapTriage(d.data))
+      .map((d) => this.mapTriage(d.id, d.data, { createTime: d.createTime, updateTime: d.updateTime }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
@@ -1728,35 +1855,33 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     ]);
   }
 
-  private mapTicket(data: Record<string, unknown>): ITTicket {
+  private mapTicket(docId: string, data: Record<string, unknown>, meta?: FirestoreDocMeta): ITTicket {
+    const id = nonEmptyStr(data.id) || docId;
+    const createdAt = nonEmptyStr(data.createdAt) || meta?.createTime || meta?.updateTime || new Date().toISOString();
     return {
-      id: String(data.id),
-      incidentId: String(data.incidentId),
-      title: String(data.title),
-      description: String(data.description),
-      category: data.category as ITTicket['category'],
-      severity: data.severity as ITTicket['severity'],
-      priority: data.priority as ITTicket['priority'],
-      status: data.status as ITTicket['status'],
-      assignedTeam: String(data.assignedTeam),
-      assignedOperator: String(data.assignedOperator),
-      affectedService: String(data.affectedService),
-      aiDiagnosis: typeof data.aiDiagnosis === 'string' ? data.aiDiagnosis : null,
-      selectedRunbookId: typeof data.selectedRunbookId === 'string' ? data.selectedRunbookId : null,
-      selectedRunbookName:
-        typeof data.selectedRunbookName === 'string' ? data.selectedRunbookName : null,
-      approvalStatus: data.approvalStatus as ITTicket['approvalStatus'],
-      executionStatus: data.executionStatus as ITTicket['executionStatus'],
-      verificationResult:
-        typeof data.verificationResult === 'string'
-          ? (data.verificationResult as ITTicket['verificationResult'])
-          : null,
-      resolutionNotes: typeof data.resolutionNotes === 'string' ? data.resolutionNotes : null,
+      id,
+      incidentId: nonEmptyStr(data.incidentId) || '',
+      title: nonEmptyStr(data.title) || `Ticket ${id}`,
+      description: nonEmptyStr(data.description) || '',
+      category: (nonEmptyStr(data.category) as ITTicket['category']) || 'APPLICATION',
+      severity: (nonEmptyStr(data.severity) as ITTicket['severity']) || 'MEDIUM',
+      priority: (nonEmptyStr(data.priority) as ITTicket['priority']) || 'P3',
+      status: (nonEmptyStr(data.status) as ITTicket['status']) || 'NEW',
+      assignedTeam: nonEmptyStr(data.assignedTeam) || 'SRE Operations',
+      assignedOperator: nonEmptyStr(data.assignedOperator) || 'Unassigned',
+      affectedService: nonEmptyStr(data.affectedService) || 'order-api',
+      aiDiagnosis: nonEmptyStr(data.aiDiagnosis),
+      selectedRunbookId: nonEmptyStr(data.selectedRunbookId),
+      selectedRunbookName: nonEmptyStr(data.selectedRunbookName),
+      approvalStatus: (nonEmptyStr(data.approvalStatus) as ITTicket['approvalStatus']) || 'NOT_REQUESTED',
+      executionStatus: (nonEmptyStr(data.executionStatus) as ITTicket['executionStatus']) || 'NOT_STARTED',
+      verificationResult: nonEmptyStr(data.verificationResult) as ITTicket['verificationResult'],
+      resolutionNotes: nonEmptyStr(data.resolutionNotes),
       activityHistory: Array.isArray(data.activityHistory)
         ? (data.activityHistory as ITTicket['activityHistory'])
         : [],
-      createdAt: String(data.createdAt),
-      updatedAt: String(data.updatedAt),
+      createdAt,
+      updatedAt: nonEmptyStr(data.updatedAt) || meta?.updateTime || createdAt,
     };
   }
 
@@ -1764,13 +1889,13 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     await this.ensureInitialized();
     const docs = await this.listCollection('nexus_tickets');
     return docs
-      .map((d) => this.mapTicket(d.data))
+      .map((d) => this.mapTicket(d.id, d.data, { createTime: d.createTime, updateTime: d.updateTime }))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   public async getTicket(ticketId: string): Promise<ITTicket | null> {
     const doc = await this.getDoc('nexus_tickets', ticketId);
-    return doc ? this.mapTicket(doc.data) : null;
+    return doc ? this.mapTicket(doc.id, doc.data, { createTime: doc.createTime, updateTime: doc.updateTime }) : null;
   }
 
   public async getTicketByIncident(incidentId: string): Promise<ITTicket | null> {
@@ -1780,7 +1905,9 @@ export class FirestoreStorageAdapter implements StorageAdapter {
       whereValue: incidentId,
       limit: 1,
     });
-    return docs[0] ? this.mapTicket(docs[0].data) : null;
+    return docs[0]
+      ? this.mapTicket(docs[0].id, docs[0].data, { createTime: docs[0].createTime, updateTime: docs[0].updateTime })
+      : null;
   }
 
   public async upsertTicket(ticket: ITTicket): Promise<void> {
@@ -1797,18 +1924,18 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     ]);
   }
 
-  private mapAuditLog(data: Record<string, unknown>): AuditLogRecord {
+  private mapAuditLog(docId: string, data: Record<string, unknown>, meta?: FirestoreDocMeta): AuditLogRecord {
     return {
-      id: String(data.id),
-      incidentId: typeof data.incidentId === 'string' ? data.incidentId : null,
-      eventType: data.eventType as AuditLogRecord['eventType'],
-      actor: String(data.actor),
-      description: String(data.description),
+      id: nonEmptyStr(data.id) || docId,
+      incidentId: nonEmptyStr(data.incidentId),
+      eventType: (nonEmptyStr(data.eventType) as AuditLogRecord['eventType']) || 'INCIDENT_UPDATED',
+      actor: nonEmptyStr(data.actor) || 'NEXUS System',
+      description: nonEmptyStr(data.description) || '',
       metadata:
         data.metadata && typeof data.metadata === 'object'
           ? (data.metadata as Record<string, unknown>)
           : {},
-      createdAt: String(data.createdAt),
+      createdAt: nonEmptyStr(data.createdAt) || meta?.createTime || meta?.updateTime || new Date().toISOString(),
     };
   }
 
@@ -1822,7 +1949,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
         })
       : await this.listCollection('nexus_audit_logs');
     return docs
-      .map((d) => this.mapAuditLog(d.data))
+      .map((d) => this.mapAuditLog(d.id, d.data, { createTime: d.createTime, updateTime: d.updateTime }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
@@ -1854,15 +1981,15 @@ export class FirestoreStorageAdapter implements StorageAdapter {
       limit: safeLimit,
     });
     return docs.map((d) => ({
-      id: String(d.data.id),
-      component: String(d.data.component),
-      severity: d.data.severity as SystemEventRecord['severity'],
-      message: String(d.data.message),
+      id: nonEmptyStr(d.data.id) || d.id,
+      component: nonEmptyStr(d.data.component) || 'NEXUS Platform',
+      severity: (nonEmptyStr(d.data.severity) as SystemEventRecord['severity']) || 'INFO',
+      message: nonEmptyStr(d.data.message) || '',
       details:
         d.data.details && typeof d.data.details === 'object'
           ? (d.data.details as Record<string, unknown>)
           : {},
-      createdAt: String(d.data.createdAt),
+      createdAt: nonEmptyStr(d.data.createdAt) || d.createTime || d.updateTime || new Date().toISOString(),
     }));
   }
 

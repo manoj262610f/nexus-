@@ -115,7 +115,7 @@ export async function handleSaveRunbook(
   if (!body) return errorResponse('Invalid JSON request body.', 400);
 
   const actor = cleanString(body.actor, 100) || DEFAULT_OPERATOR;
-  const rawId = cleanString(existingId || body.id, 30).toUpperCase();
+  const rawId = existingId ? cleanString(existingId, 64) : cleanString(body.id, 64);
   const existing = rawId ? await storage.getRunbook(rawId) : null;
 
   let id = rawId;
@@ -197,6 +197,35 @@ export async function handleSaveRunbook(
   );
 
   return jsonResponse({ runbook }, existing ? 200 : 201);
+}
+
+export async function handleDeleteRunbook(
+  storage: StorageAdapter,
+  id: string,
+  request: Request
+): Promise<Response> {
+  const cleanId = cleanString(id, 64);
+  if (!cleanId) return errorResponse('Runbook ID is required.', 400, 'BAD_REQUEST');
+
+  const existing = await storage.getRunbook(cleanId);
+  if (!existing) return errorResponse(`Runbook ${cleanId} not found.`, 404, 'NOT_FOUND');
+
+  const body = (await parseJsonBody(request)) || {};
+  const actor = cleanString(body.actor, 100) || DEFAULT_OPERATOR;
+
+  const deleted = await storage.deleteRunbook(cleanId);
+  if (!deleted) return errorResponse(`Runbook ${cleanId} not found.`, 404, 'NOT_FOUND');
+
+  await appendAudit(
+    storage,
+    'RUNBOOK_DELETED',
+    actor,
+    `Deleted runbook ${cleanId} (${existing.name}).`,
+    null,
+    { runbookId: cleanId, name: existing.name }
+  );
+
+  return jsonResponse({ ok: true, deletedId: cleanId });
 }
 
 export async function handleRecommendRunbook(storage: StorageAdapter, incidentId: string): Promise<Response> {

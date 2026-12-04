@@ -7,11 +7,13 @@ import {
   MessageSquarePlus,
   Plus,
   Search,
+  Trash2,
   Upload,
   Wrench,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { ConfirmModal } from '../components/ConfirmModal';
 import { nexusApi } from '../services/api';
 import type {
   Incident,
@@ -142,6 +144,8 @@ export function IncidentsPage({
 
   const [createOpen, setCreateOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [noteInput, setNoteInput] = useState('');
   const [customServiceMode, setCustomServiceMode] = useState(false);
@@ -333,6 +337,25 @@ export function IncidentsPage({
       onDataChanged();
     } catch (err) {
       onToast('error', 'Failed to update status', err instanceof Error ? err.message : undefined);
+    }
+  };
+
+  const handleDeleteIncident = async () => {
+    if (!bundle) return;
+    const targetId = bundle.incident.id;
+    setDeleting(true);
+    try {
+      await nexusApi.deleteIncident(targetId, operatorName);
+      setDeleteConfirmOpen(false);
+      setBundle(null);
+      onSelectIncident(null);
+      onToast('success', `Deleted incident ${targetId}`);
+      await loadIncidents();
+      onDataChanged();
+    } catch (err) {
+      onToast('error', 'Failed to delete incident', err instanceof Error ? err.message : undefined);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -570,8 +593,18 @@ export function IncidentsPage({
                       onClick={openEditModal}
                       className="p-1.5 rounded-lg border border-slate-700 text-slate-300 hover:text-white hover:bg-slate-800"
                       title="Edit incident"
+                      aria-label="Edit incident"
                     >
                       <Edit3 className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteConfirmOpen(true)}
+                      className="p-1.5 rounded-lg border border-rose-500/30 text-rose-300 hover:text-rose-200 hover:bg-rose-500/15"
+                      title="Delete incident"
+                      aria-label="Delete incident"
+                    >
+                      <Trash2 className="w-4 h-4" />
                     </button>
                     <button
                       type="button"
@@ -1005,6 +1038,17 @@ export function IncidentsPage({
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={deleteConfirmOpen}
+        title={`Delete Incident ${bundle?.incident.id || ''}?`}
+        description="This permanently deletes this incident and its linked notes, diagnostic logs, investigations, recovery plans, approvals, executions, triage records, and tickets from Cloud Firestore."
+        confirmLabel="Delete Incident"
+        destructive
+        busy={deleting}
+        onConfirm={() => void handleDeleteIncident()}
+        onCancel={() => setDeleteConfirmOpen(false)}
+      />
     </div>
   );
 }

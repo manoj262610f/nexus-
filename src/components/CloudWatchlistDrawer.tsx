@@ -8,7 +8,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { BLUEPRINT_CONSTRAINTS } from '../firebase/blueprintConstraints';
 import { useFirebase } from '../firebase/FirebaseProvider';
 import type { WatchlistPriority } from '../firebase/workspaceService';
@@ -52,11 +52,17 @@ export function CloudWatchlistDrawer({
     deleteNote,
   } = useFirebase();
 
-  const [incidentId, setIncidentId] = useState(activeIncidentId || 'INC-QB001');
+  const [incidentId, setIncidentId] = useState(activeIncidentId || '');
   const [title, setTitle] = useState('');
   const [note, setNote] = useState('');
   const [priority, setPriority] = useState<WatchlistPriority>('HIGH');
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (open && activeIncidentId) {
+      setIncidentId(activeIncidentId);
+    }
+  }, [open, activeIncidentId]);
 
   if (!open) return null;
 
@@ -81,7 +87,7 @@ export function CloudWatchlistDrawer({
     setSubmitting(true);
     try {
       await addWatchlistNote({
-        incidentId: incidentId.trim() || activeIncidentId || 'INC-QB001',
+        incidentId: incidentId.trim() || activeIncidentId || 'NEXUS-GENERAL',
         title,
         note,
         priority,

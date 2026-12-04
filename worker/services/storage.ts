@@ -41,6 +41,7 @@ export interface StorageAdapter {
   getIncidentBundle(id: string): Promise<IncidentDetailBundle | null>;
   createIncident(incident: Incident): Promise<void>;
   updateIncident(id: string, patch: Partial<Incident>): Promise<Incident | null>;
+  deleteIncident(id: string): Promise<boolean>;
   nextIncidentId(): Promise<string>;
 
   addNote(note: IncidentNote): Promise<void>;
@@ -68,6 +69,7 @@ export interface StorageAdapter {
   listRunbooks(): Promise<RunbookRecord[]>;
   getRunbook(id: string): Promise<RunbookRecord | null>;
   saveRunbook(runbook: RunbookRecord): Promise<void>;
+  deleteRunbook(id: string): Promise<boolean>;
 
   listTriageResults(incidentId?: string): Promise<AITriageResult[]>;
   addTriageResult(triage: AITriageResult): Promise<void>;

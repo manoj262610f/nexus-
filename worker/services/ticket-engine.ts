@@ -134,22 +134,22 @@ export function createTicketForIncident(params: {
   return {
     id: ticketIdForIncident(incident.id),
     incidentId: incident.id,
-    title: incident.title,
-    description: incident.description,
+    title: incident.title.slice(0, 240),
+    description: incident.description.slice(0, 4000),
     category: triage?.category || incident.category,
     severity: triage?.severity || incident.severity,
     priority: triage?.priority || severityToPriority(incident.severity),
     status,
-    assignedTeam: defaultAssignedTeam(incident.affectedService),
+    assignedTeam: defaultAssignedTeam(incident.affectedService).slice(0, 120),
     assignedOperator: 'Alex Rivera (Demo SRE Lead)',
-    affectedService: incident.affectedService,
-    aiDiagnosis: aiDiagnosis || triage?.detectedIssue || null,
+    affectedService: incident.affectedService.slice(0, 160),
+    aiDiagnosis: (aiDiagnosis || triage?.detectedIssue || null)?.slice(0, 2000) ?? null,
     selectedRunbookId: plan?.runbookId || runbook?.id || triage?.recommendedRunbookId || null,
-    selectedRunbookName: plan?.runbookName || runbook?.name || null,
+    selectedRunbookName: (plan?.runbookName || runbook?.name || null)?.slice(0, 180) ?? null,
     approvalStatus,
     executionStatus,
-    verificationResult,
-    resolutionNotes,
+    verificationResult: verificationResult ? String(verificationResult).slice(0, 1000) as ITTicket['verificationResult'] : null,
+    resolutionNotes: resolutionNotes ? resolutionNotes.slice(0, 2000) : null,
     createdAt,
     updatedAt,
     activityHistory: history,
@@ -167,5 +167,7 @@ export function generateResolutionNotes(params: {
     `What happened: ${incident.title} (${aiDiagnosis}).`,
     `Action taken: Executed ${runbookName} (${execution.actionType}) inside simulated sandbox under approval ${execution.approvalId}.`,
     `Verification proof: ${execution.verification.beforeState} -> ${execution.verification.afterState} (${execution.verification.summary}).`,
-  ].join(' ');
+  ]
+    .join(' ')
+    .slice(0, 2000);
 }

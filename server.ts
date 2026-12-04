@@ -78,8 +78,9 @@ export async function createServerApp(httpServer?: http.Server) {
   const app = express();
   app.set('trust proxy', true);
 
+  const storageMode = process.env.STORAGE_MODE || 'firestore';
   const previewStorage = createPreviewStorage();
-  if (process.env.STORAGE_MODE !== 'firestore') {
+  if (storageMode !== 'firestore') {
     await previewStorage.ensureInitialized();
   }
 
@@ -111,9 +112,9 @@ export async function createServerApp(httpServer?: http.Server) {
       GEMINI_API_KEY: process.env.GEMINI_API_KEY,
       GEMINI_MODEL: process.env.GEMINI_MODEL || 'gemini-4-hydrogen',
       ENVIRONMENT: isProductionBuildMode() ? 'aistudio-preview' : 'aistudio-development',
-      STORAGE_MODE: process.env.STORAGE_MODE || 'demo-adapter',
-      NEXUS_FIREBASE_PROJECT_ID: process.env.NEXUS_FIREBASE_PROJECT_ID,
-      NEXUS_FIREBASE_DATABASE_ID: process.env.NEXUS_FIREBASE_DATABASE_ID,
+      STORAGE_MODE: storageMode,
+      NEXUS_FIREBASE_PROJECT_ID: process.env.NEXUS_FIREBASE_PROJECT_ID || 'hypnic-factor-nlcf1',
+      NEXUS_FIREBASE_DATABASE_ID: process.env.NEXUS_FIREBASE_DATABASE_ID || 'ai-studio-nexus',
       NEXUS_FIREBASE_CLIENT_EMAIL: process.env.NEXUS_FIREBASE_CLIENT_EMAIL,
       NEXUS_FIREBASE_PRIVATE_KEY: process.env.NEXUS_FIREBASE_PRIVATE_KEY,
       QBITE_API_BASE_URL: process.env.QBITE_API_BASE_URL,
@@ -124,7 +125,7 @@ export async function createServerApp(httpServer?: http.Server) {
       QBITE_EVENT_INGEST_SECRET: process.env.QBITE_EVENT_INGEST_SECRET,
       QBITE_ALLOWED_ORIGINS: process.env.QBITE_ALLOWED_ORIGINS,
       NEXUS_OPS_TOKEN: process.env.NEXUS_OPS_TOKEN,
-      NEXUS_ADMIN_EMAILS: process.env.NEXUS_ADMIN_EMAILS,
+      NEXUS_ADMIN_EMAILS: process.env.NEXUS_ADMIN_EMAILS || 'manojreddy8022@gmail.com',
       QBITE_RATE_LIMIT_IP_MAX: process.env.QBITE_RATE_LIMIT_IP_MAX,
       QBITE_RATE_LIMIT_USER_MAX: process.env.QBITE_RATE_LIMIT_USER_MAX,
     };

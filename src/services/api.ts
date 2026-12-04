@@ -473,6 +473,12 @@ export const nexusApi = {
       body: JSON.stringify(patch),
     }),
 
+  deleteIncident: (id: string, actor?: string) =>
+    requestJson<{ ok: boolean; deletedId: string }>(`/api/v1/incidents/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ actor }),
+    }),
+
   addNote: (id: string, content: string, author: string) =>
     requestJson<{ note: IncidentNote }>(`/api/v1/incidents/${encodeURIComponent(id)}/notes`, {
       method: 'POST',
@@ -491,8 +497,8 @@ export const nexusApi = {
     }),
 
   investigateIncident: async (id: string, actor: string, useDemoFallback = false): Promise<InvestigateIncidentData> => {
-    const cleanId = id.trim().toUpperCase();
-    if (!/^[A-Za-z0-9_-]{3,40}$/.test(cleanId)) {
+    const cleanId = id.trim();
+    if (!/^[A-Za-z0-9_-]{3,64}$/.test(cleanId)) {
       throw new ApiError('Please select a valid incident ID before starting an investigation.', 400, 'INVALID_INCIDENT_ID');
     }
     const envelope = await requestJson<ApiResponse<InvestigateIncidentData>>(
@@ -514,8 +520,8 @@ export const nexusApi = {
   },
 
   getAnalysis: async (id: string): Promise<IncidentAnalysisData> => {
-    const cleanId = id.trim().toUpperCase();
-    if (!/^[A-Za-z0-9_-]{3,40}$/.test(cleanId)) {
+    const cleanId = id.trim();
+    if (!/^[A-Za-z0-9_-]{3,64}$/.test(cleanId)) {
       throw new ApiError('Invalid incident ID.', 400, 'INVALID_INCIDENT_ID');
     }
     const envelope = await requestJson<ApiResponse<IncidentAnalysisData>>(
@@ -557,7 +563,10 @@ export const nexusApi = {
   },
 
   askCopilot: async (id: string, question: string, useRuleFallback = false): Promise<CopilotResponse> => {
-    const cleanId = id.trim().toUpperCase();
+    const cleanId = id.trim();
+    if (!/^[A-Za-z0-9_-]{3,64}$/.test(cleanId)) {
+      throw new ApiError('Please select a valid incident ID.', 400, 'INVALID_INCIDENT_ID');
+    }
     const envelope = await requestJson<ApiResponse<{ response: CopilotResponse }>>(
       `/api/v1/incidents/${encodeURIComponent(cleanId)}/copilot`,
       {
@@ -713,6 +722,12 @@ export const nexusApi = {
     requestJson<{ runbook: RunbookRecord }>(`/api/v1/runbooks/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    }),
+
+  deleteRunbook: (id: string, actor?: string) =>
+    requestJson<{ ok: boolean; deletedId: string }>(`/api/v1/runbooks/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ actor }),
     }),
 
   recommendRunbook: (incidentId: string) =>

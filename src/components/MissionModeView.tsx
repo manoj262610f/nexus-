@@ -96,6 +96,7 @@ export function MissionModeView({
   const [analysisData, setAnalysisData] = useState<IncidentAnalysisData | null>(null);
   const [recommendation, setRecommendation] = useState<RunbookRecommendation | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const isQBiteScenario = scenarioId.startsWith('INC-QB');
@@ -103,6 +104,7 @@ export function MissionModeView({
 
   const loadBundle = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [data, analysis, recRes] = await Promise.all([
         nexusApi.getIncidentDetail(scenarioId),
@@ -113,7 +115,12 @@ export function MissionModeView({
       setAnalysisData(analysis);
       setRecommendation(recRes?.recommendation ?? null);
     } catch (err) {
-      onToast('error', 'Mission Mode failed to load scenario', err instanceof Error ? err.message : undefined);
+      const msg = err instanceof Error ? err.message : 'Scenario record not found in Firestore yet.';
+      setBundle(null);
+      setAnalysisData(null);
+      setRecommendation(null);
+      setLoadError(msg);
+      onToast('error', 'Mission Mode failed to load scenario', msg);
     } finally {
       setLoading(false);
     }
@@ -270,8 +277,8 @@ export function MissionModeView({
             className="rounded-lg border border-slate-700 bg-[#070B14] px-3 py-1.5 text-xs font-mono text-slate-100"
           >
             {isCustomLiveScenario && (
-              <optgroup label="Active Live Demo Incident">
-                <option value={scenarioId}>{scenarioId} (Live Student Order Demo)</option>
+              <optgroup label="Active Incident">
+                <option value={scenarioId}>{scenarioId} (Active / Firestore Incident)</option>
               </optgroup>
             )}
             <optgroup label="QBite – SVCE Smart Cafe (Primary)">
@@ -364,9 +371,54 @@ export function MissionModeView({
 
       {/* Main Stage Viewport */}
       <main className="flex-1 p-6 max-w-5xl w-full mx-auto flex flex-col justify-between gap-6">
-        {loading || !bundle ? (
+        {loading ? (
           <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-10 text-center text-sm text-slate-400">
             Loading Mission Mode stage...
+          </div>
+        ) : !bundle ? (
+          <div className="rounded-xl border border-amber-500/40 bg-[#0B1220] p-10 text-center space-y-4">
+            <FlaskConical className="w-8 h-8 text-amber-400 mx-auto" />
+            <h2 className="text-lg font-semibold text-white">
+              Scenario {scenarioId} Is Not Yet Active in Cloud Firestore
+            </h2>
+            <p className="text-xs text-slate-400 max-w-lg mx-auto">
+              {loadError || `No persisted record was found for ${scenarioId}. Inject this walkthrough scenario or trigger a live simulated student order failure to begin.`}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2.5 text-xs pt-1">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleInjectScenario()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium disabled:opacity-50"
+              >
+                <FlaskConical className="w-3.5 h-3.5" />
+                <span>{isQBiteScenario ? `Inject ${scenarioId} Fault` : `Activate ${scenarioId} Baseline`}</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleTriggerLiveDemo()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium disabled:opacity-50"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Trigger Live Student Order Demo</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void loadBundle()}
+                className="px-4 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-slate-200 disabled:opacity-50"
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={onExit}
+                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-white"
+              >
+                Exit Presentation Mode
+              </button>
+            </div>
           </div>
         ) : paused ? (
           <div className="rounded-xl border border-amber-500/40 bg-[#0B1220] p-10 text-center space-y-3">
@@ -808,26 +860,43 @@ export function MissionModeView({
 
             {stepIndex === 13 && (
               <>
-                <div className="text-xs font-mono text-emerald-400">STAGE 14 · FUTURE LIVE QBITE INTEGRATION READINESS</div>
-                <h2 className="text-xl font-bold text-white">Prepared Adapter Architecture (Live Disconnected)</h2>
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-200 flex items-start gap-2.5">
-                  <PlugZap className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <div className="text-xs font-mono text-emerald-400">STAGE 14 · QBITE INTEGRATION READINESS</div>
+                <h2 className="text-xl font-bold text-white">
+                  {enterprise?.realQBiteConnected
+                    ? 'Live QBite Read-Only + Event Ingestion Connected'
+                    : 'Prepared Adapter Architecture (Sandbox Mode)'}
+                </h2>
+                <div
+                  className={`rounded-lg border p-4 text-xs flex items-start gap-2.5 ${
+                    enterprise?.realQBiteConnected
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                      : 'border-amber-500/30 bg-amber-500/10 text-amber-200'
+                  }`}
+                >
+                  <PlugZap
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      enterprise?.realQBiteConnected ? 'text-emerald-400' : 'text-amber-400'
+                    }`}
+                  />
                   <span>
-                    QBite live integration is prepared but not connected. The current environment is using synthetic
-                    demonstration data.
+                    {enterprise?.realQBiteConnected
+                      ? 'QBite read-only telemetry and authenticated event ingestion are active. NEXUS operations persist in Cloud Firestore without mutating QBite production data.'
+                      : 'QBite live integration is currently in sandbox mode. Virtual services and recovery executions operate safely without mutating QBite production data.'}
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-1">
                     <span className="font-mono text-cyan-400 flex items-center gap-1.5">
-                      <Activity className="w-3.5 h-3.5" /> Simulation Adapter (Active)
+                      <Activity className="w-3.5 h-3.5" /> Simulation Adapter ({enterprise?.integrationMode === 'SIMULATION' ? 'Active' : 'Standby'})
                     </span>
                     <p className="text-slate-300">
                       Serves the 6 virtual QBite services, Incident Injection Lab, and safe simulated execution state.
                     </p>
                   </div>
                   <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-1">
-                    <span className="font-mono text-slate-400">Live QBite + Firebase Adapter (Prepared)</span>
+                    <span className={`font-mono ${enterprise?.realQBiteConnected ? 'text-emerald-400' : 'text-slate-400'}`}>
+                      Live QBite + Firebase Adapter ({enterprise?.realQBiteConnected ? 'Connected Read-Only' : 'Prepared'})
+                    </span>
                     <p className="text-slate-400">
                       Typed domain contracts, read-only probes, and approval-gated action registry ready for final wiring.
                     </p>

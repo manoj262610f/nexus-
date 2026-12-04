@@ -25,6 +25,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { MissionModeView } from './components/MissionModeView';
 import { ToastContainer, type ToastMessage } from './components/Toast';
 import { useFirebase } from './firebase/FirebaseProvider';
+import { subscribeNexusRealtime } from './firebase/nexusRealtimeService';
 import {
   ALL_NAV_ITEMS,
   NAVIGATION_SECTIONS,
@@ -115,7 +116,7 @@ function readInitialRouteState(): {
 
 export default function App() {
   const initialRoute = useMemo(() => readInitialRouteState(), []);
-  const { user, authReady, watchlist, clearSyncError, signInWithGoogle, signOutUser } = useFirebase();
+  const { user, authReady, metadata, watchlist, clearSyncError, signInWithGoogle, signOutUser } = useFirebase();
 
   const [entered, setEntered] = useState<boolean>(initialRoute.autoEnter);
   const [operatorName, setOperatorName] = useState<string>(() => {
@@ -131,7 +132,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
   const [unknownRoutePath, setUnknownRoutePath] = useState<string | null>(initialRoute.unknownPath);
-  const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>('INC-QB001');
+  const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(null);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [explorerSeverityFilter, setExplorerSeverityFilter] = useState<string>('ALL');
   const [explorerCategoryFilter, setExplorerCategoryFilter] = useState<string>('ALL');
@@ -213,6 +214,47 @@ export default function App() {
     if (!authReady) return;
     void refreshShellData();
   }, [authReady, user?.uid, refreshShellData]);
+
+  useEffect(() => {
+    if (incidents.length === 0) {
+      if (selectedIncidentId !== null) {
+        setSelectedIncidentId(null);
+      }
+      return;
+    }
+    if (!selectedIncidentId || !incidents.some((inc) => inc.id === selectedIncidentId)) {
+      setSelectedIncidentId(incidents[0].id);
+    }
+  }, [incidents, selectedIncidentId]);
+
+  useEffect(() => {
+    if (!entered || !authReady || !user || !user.emailVerified) {
+      return;
+    }
+    let debounceTimer: number | null = null;
+    const unsub = subscribeNexusRealtime({
+      onIncidents: (liveIncidents) => setIncidents(liveIncidents),
+      onTickets: (liveTickets) => setTickets(liveTickets),
+      onAuditLogs: (liveAuditLogs) => setAuditLogs(liveAuditLogs),
+      onAnyChange: () => {
+        if (debounceTimer !== null) {
+          window.clearTimeout(debounceTimer);
+        }
+        debounceTimer = window.setTimeout(() => {
+          void refreshShellData();
+        }, 400);
+      },
+      onError: () => {
+        // Non-admin or transient snapshot permission errors fall back cleanly to API polling/refresh
+      },
+    });
+    return () => {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      unsub();
+    };
+  }, [entered, authReady, user, refreshShellData]);
 
   useEffect(() => {
     try {
@@ -524,10 +566,24 @@ export default function App() {
 
         <div className="p-3 border-t border-slate-800/80 text-[11px] text-slate-400 space-y-2">
           {!sidebarCollapsed && (
-            <div className="flex items-center justify-between px-1">
-              <span>QBite Live</span>
-              <span className="font-mono text-amber-400">Not Connected</span>
-            </div>
+            <>
+              <div className="flex items-center justify-between px-1">
+                <span>Firestore DB</span>
+                <span className="font-mono text-cyan-400 truncate max-w-[110px]" title={metadata.firestoreDatabaseId}>
+                  {metadata.firestoreDatabaseId}
+                </span>
+              </div>
+              <div className="flex items-center justify-between px-1">
+                <span>QBite Live</span>
+                <span className={`font-mono ${enterprise?.realQBiteConnected ? 'text-emerald-400' : 'text-amber-400'}`}>
+                  {enterprise?.realQBiteConnected
+                    ? 'Read-Only Live'
+                    : enterprise?.integrationMode === 'REAL_QBITE'
+                      ? 'Pending Verify'
+                      : 'Sandbox Mode'}
+                </span>
+              </div>
+            </>
           )}
           <button
             type="button"
@@ -593,9 +649,15 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => handleNavigate('integration')}
-                  className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-mono text-amber-300 border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 px-2 py-0.5 rounded"
+                  className={`hidden sm:inline-flex items-center gap-1.5 text-[11px] font-mono border px-2 py-0.5 rounded ${
+                    enterprise?.realQBiteConnected
+                      ? 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20'
+                      : 'text-amber-300 border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20'
+                  }`}
                 >
-                  SIMULATION MODE · REAL QBITE NOT CONNECTED
+                  {enterprise?.realQBiteConnected
+                    ? `FIRESTORE (${metadata.firestoreDatabaseId}) · QBITE READ-ONLY`
+                    : `FIRESTORE (${metadata.firestoreDatabaseId}) · SANDBOX MODE`}
                 </button>
               </div>
             </div>
@@ -639,7 +701,7 @@ export default function App() {
           <div className="flex items-center gap-2.5 text-xs shrink-0">
             <button
               type="button"
-              onClick={() => handleLaunchMissionMode(selectedIncidentId || 'INC-QB001')}
+              onClick={() => handleLaunchMissionMode(selectedIncidentId || incidents[0]?.id || 'INC-QB001')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-medium text-white whitespace-nowrap transition-colors"
             >
               <Play className="w-3.5 h-3.5" />
@@ -1098,7 +1160,7 @@ export default function App() {
                     onNavigate={handleNavigate}
                     onLaunchMissionMode={(incidentId) => handleLaunchMissionMode(incidentId)}
                     onDemoResetComplete={() => {
-                      setSelectedIncidentId('INC-QB001');
+                      setSelectedIncidentId(null);
                       setSelectedTicketId(null);
                       void refreshShellData();
                     }}
@@ -1113,7 +1175,7 @@ export default function App() {
 
       {missionModeOpen && (
         <MissionModeView
-          initialIncidentId={selectedIncidentId || 'INC-QB001'}
+          initialIncidentId={selectedIncidentId || incidents[0]?.id || 'INC-QB001'}
           operatorName={operatorName}
           enterprise={enterprise}
           onExit={() => setMissionModeOpen(false)}

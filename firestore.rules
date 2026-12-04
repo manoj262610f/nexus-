@@ -99,7 +99,7 @@ service cloud.firestore {
         && isShortId(data.id, 64)
         && isShortId(data.workspaceId, 64)
         && isValidId(data.ownerUid)
-        && isShortId(data.incidentId, 40)
+        && isShortId(data.incidentId, 64)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
         && data.note is string && data.note.size() >= 1 && data.note.size() <= 1000
         && data.priority is string && data.priority in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
@@ -214,13 +214,13 @@ service cloud.firestore {
           'id', 'incidentId', 'investigationId', 'actionType', 'actionName', 'actionDescription',
           'expectedResult', 'rationale', 'riskLevel', 'requiredPermissions', 'preChecks',
           'postChecks', 'steps', 'rollbackRecommendation', 'approvalRequired', 'planHash',
-          'status', 'createdAt', 'updatedAt', 'serverUpdatedAt'
+          'runbookId', 'runbookName', 'status', 'createdAt', 'updatedAt', 'serverUpdatedAt'
         ])
         && isShortId(data.id, 64)
         && isShortId(data.incidentId, 64)
         && isOptionalString(data.investigationId, 64)
         && data.actionType is string && data.actionType.size() <= 80
-        && data.actionName is string && data.actionName.size() <= 160
+        && data.actionName is string && data.actionName.size() <= 240
         && data.actionDescription is string && data.actionDescription.size() <= 2000
         && data.expectedResult is string && data.expectedResult.size() <= 1000
         && data.rationale is string && data.rationale.size() <= 2000
@@ -232,6 +232,8 @@ service cloud.firestore {
         && data.rollbackRecommendation is string && data.rollbackRecommendation.size() <= 1000
         && data.approvalRequired is bool
         && data.planHash is string && data.planHash.size() <= 128
+        && (!('runbookId' in data) || isOptionalString(data.runbookId, 64))
+        && (!('runbookName' in data) || isOptionalString(data.runbookName, 180))
         && data.status is string && data.status in ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'EXECUTED', 'SUPERSEDED']
         && data.createdAt is string && data.createdAt.size() <= 64
         && data.updatedAt is string && data.updatedAt.size() <= 64
@@ -354,7 +356,7 @@ service cloud.firestore {
         && data.recoveryActions is list
         && data.actionType is string && data.actionType.size() <= 80
         && data.riskLevel is string && data.riskLevel in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
-        && data.approvalPolicy is string && data.approvalPolicy.size() <= 64
+        && data.approvalPolicy is string && data.approvalPolicy.size() <= 300
         && data.expectedResults is string && data.expectedResults.size() <= 1000
         && data.verificationCriteria is list
         && data.rollbackInstructions is string && data.rollbackInstructions.size() <= 1000
@@ -373,7 +375,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'incidentId', 'detectedIssue', 'category', 'severity', 'priority',
           'affectedService', 'businessImpact', 'confidenceScore', 'evidenceSummary',
-          'recommendedNextAction', 'recommendedRunbookId', 'provider', 'autoProcessed',
+          'recommendedNextAction', 'recommendedRunbookId', 'escalationLevel',
+          'escalationReason', 'troubleshootingSteps', 'provider', 'autoProcessed',
           'createdAt', 'serverUpdatedAt'
         ])
         && isShortId(data.id, 64)
@@ -388,6 +391,9 @@ service cloud.firestore {
         && data.evidenceSummary is string && data.evidenceSummary.size() <= 2000
         && data.recommendedNextAction is string && data.recommendedNextAction.size() <= 500
         && isOptionalString(data.recommendedRunbookId, 64)
+        && (!('escalationLevel' in data) || (data.escalationLevel is string && data.escalationLevel in ['L1_MONITOR', 'L2_SRE_ONCALL', 'L3_SERVICE_OWNER']))
+        && (!('escalationReason' in data) || isOptionalString(data.escalationReason, 1000))
+        && (!('troubleshootingSteps' in data) || data.troubleshootingSteps is list)
         && data.provider is string && data.provider.size() <= 64
         && data.autoProcessed is bool
         && data.createdAt is string && data.createdAt.size() <= 64
@@ -693,7 +699,7 @@ service cloud.firestore {
       allow update: if isValidNexusIncident(incoming())
         && isShortId(incidentId, 64)
         && isAdmin()
-        && incoming().id == existing().id
+        && ((!('id' in existing()) && incoming().id == incidentId) || ('id' in existing() && incoming().id == existing().id))
         && incoming().serverUpdatedAt == request.time;
       allow delete: if isShortId(incidentId, 64) && isAdmin();
     }
