@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { BLUEPRINT_CONSTRAINTS } from '../firebase/blueprintConstraints';
 import { useFirebase } from '../firebase/FirebaseProvider';
 import type { WatchlistPriority } from '../firebase/workspaceService';
@@ -38,6 +39,7 @@ export function CloudWatchlistDrawer({
   onSelectIncident,
   onToast,
 }: CloudWatchlistDrawerProps) {
+  const { isDemoMode, setMode } = useOperatingMode();
   const {
     user,
     authBusy,
@@ -127,7 +129,36 @@ export function CloudWatchlistDrawer({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
-          {!user ? (
+          {isDemoMode ? (
+            <div className="rounded-xl border border-amber-500/30 bg-[#070B14] p-5 space-y-4">
+              <div className="space-y-1.5">
+                <h3 className="text-sm font-semibold text-amber-200">Cloud Sync Disabled in DEMO MODE</h3>
+                <p className="text-slate-400 leading-relaxed">
+                  DEMO MODE runs 100% locally in your browser sandbox and blocks all real Firebase authentication or
+                  Cloud Firestore writes to protect <span className="font-mono text-slate-300">{metadata.projectId}</span>.
+                </p>
+              </div>
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="w-full px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-medium"
+                >
+                  Continue Offline Demo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('LIVE');
+                    onToast('info', 'Switched to LIVE MODE', 'Cloud Firestore Watchlist unlocked for LIVE MODE.');
+                  }}
+                  className="w-full px-4 py-2 rounded-lg border border-slate-700 hover:border-emerald-500/50 text-slate-300 hover:text-emerald-200 font-medium"
+                >
+                  Switch to LIVE MODE to Connect Firebase
+                </button>
+              </div>
+            </div>
+          ) : !user ? (
             <div className="rounded-xl border border-slate-800 bg-[#070B14] p-5 space-y-4">
               <div className="space-y-1.5">
                 <h3 className="text-sm font-semibold text-white">Sign in for Persistent Cloud Sync</h3>

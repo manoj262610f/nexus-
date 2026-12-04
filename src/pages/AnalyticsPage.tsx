@@ -1,6 +1,8 @@
 import { BarChart3, Download } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { useOperatingMode } from '../context/OperatingModeContext';
+import { demoProvider } from '../demo/demoProvider';
 import { nexusApi, type AnalyticsResponse } from '../services/api';
 import { severityTextClass, statusLabel, statusTextClass } from '../utils/format';
 
@@ -9,6 +11,7 @@ interface AnalyticsPageProps {
 }
 
 export function AnalyticsPage({ onToast }: AnalyticsPageProps) {
+  const { isDemoMode } = useOperatingMode();
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [data, setData] = useState<AnalyticsResponse | null>(null);
@@ -28,7 +31,7 @@ export function AnalyticsPage({ onToast }: AnalyticsPageProps) {
 
   useEffect(() => {
     void loadAnalytics();
-  }, [fromDate, toDate]);
+  }, [fromDate, toDate, isDemoMode]);
 
   const csvUrl = `/api/v1/analytics/export.csv${
     fromDate || toDate
@@ -39,17 +42,39 @@ export function AnalyticsPage({ onToast }: AnalyticsPageProps) {
       : ''
   }`;
 
+  const handleDemoCsvExport = () => {
+    try {
+      const csv = demoProvider.exportAnalyticsCsv();
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'qbite-nexus-demo-incidents-report.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      onToast('success', 'CSV Exported (Demo Sandbox)', 'Downloaded offline analytics dataset.');
+    } catch (err) {
+      onToast('error', 'Failed to export Demo CSV', err instanceof Error ? err.message : undefined);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 text-xs font-mono text-cyan-400">
             <BarChart3 className="w-3.5 h-3.5" />
-            <span>DEMO ANALYTICS · SIMULATED QBITE – SVCE SMART CAFE DATA ONLY</span>
+            <span>
+              {isDemoMode
+                ? 'DEMO ANALYTICS · SIMULATED QBITE – SVCE SMART CAFE DATA ONLY'
+                : 'LIVE ANALYTICS · CONNECTED WORKSPACE TELEMETRY'}
+            </span>
           </div>
           <h2 className="text-lg font-semibold text-white mt-1">Intelligence Analytics &amp; Reporting</h2>
           <p className="text-xs text-slate-400">
-            Computed directly from simulated incident, investigation, approval, and verification records.
+            Computed directly from {isDemoMode ? 'simulated' : 'live'} incident, investigation, approval, and verification records.
           </p>
         </div>
 
@@ -90,14 +115,25 @@ export function AnalyticsPage({ onToast }: AnalyticsPageProps) {
               Clear
             </button>
           )}
-          <a
-            href={csvUrl}
-            download="qbite-nexus-incidents-report.csv"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Export CSV</span>
-          </a>
+          {isDemoMode ? (
+            <button
+              type="button"
+              onClick={handleDemoCsvExport}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export CSV</span>
+            </button>
+          ) : (
+            <a
+              href={csvUrl}
+              download="qbite-nexus-incidents-report.csv"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export CSV</span>
+            </a>
+          )}
         </div>
       </div>
 

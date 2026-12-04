@@ -16,6 +16,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi, type RankedRecoveryOptionDto } from '../services/api';
 import type {
   ApprovalRecord,
@@ -71,6 +72,7 @@ export function RecoveryCenterPage({
   onToast,
   onDataChanged,
 }: RecoveryCenterPageProps) {
+  const { isDemoMode } = useOperatingMode();
   const [plans, setPlans] = useState<RecoveryPlan[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [executions, setExecutions] = useState<ExecutionRecord[]>([]);
@@ -82,6 +84,9 @@ export function RecoveryCenterPage({
   const [generating, setGenerating] = useState(false);
   const [executingPlanId, setExecutingPlanId] = useState<string | null>(null);
   const [executionStepHint, setExecutionStepHint] = useState<string>('');
+  const [liveStepProgress, setLiveStepProgress] = useState<
+    Record<string, Record<number, 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED'>>
+  >({});
   const [simulateFailure, setSimulateFailure] = useState(false);
   const [lifecycleSummary, setLifecycleSummary] = useState<IncidentLifecycleSummary | null>(null);
   const [runbookRec, setRunbookRec] = useState<RunbookRecommendation | null>(null);
@@ -109,7 +114,7 @@ export function RecoveryCenterPage({
 
   useEffect(() => {
     void loadCenter();
-  }, []);
+  }, [isDemoMode]);
 
   useEffect(() => {
     const ranked = rankedByIncident[targetIncidentId];
@@ -154,10 +159,32 @@ export function RecoveryCenterPage({
 
   const handleExecute = async (plan: RecoveryPlan, approval: ApprovalRecord | undefined) => {
     setExecutingPlanId(plan.id);
-    setExecutionStepHint('Validating approval & integrity hash...');
+    setExecutionStepHint('Validating approval & SHA-256 hash...');
     try {
-      await new Promise((r) => setTimeout(r, 250));
-      setExecutionStepHint('Executing simulated recovery steps...');
+      if (approval?.status === 'APPROVED' && plan.steps.length > 0) {
+        const initProgress: Record<number, 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED'> = {};
+        for (const step of plan.steps) initProgress[step.order] = 'PENDING';
+        setLiveStepProgress((prev) => ({ ...prev, [plan.id]: initProgress }));
+
+        for (let idx = 0; idx < plan.steps.length; idx++) {
+          const step = plan.steps[idx];
+          setExecutionStepHint(`Step ${step.order}/${plan.steps.length}: ${step.title}`);
+          setLiveStepProgress((prev) => ({
+            ...prev,
+            [plan.id]: { ...(prev[plan.id] || {}), [step.order]: 'RUNNING' },
+          }));
+          await new Promise((r) => setTimeout(r, 200));
+          const isFailedStep = simulateFailure && idx === plan.steps.length - 1;
+          setLiveStepProgress((prev) => ({
+            ...prev,
+            [plan.id]: { ...(prev[plan.id] || {}), [step.order]: isFailedStep ? 'FAILED' : 'COMPLETED' },
+          }));
+        }
+      } else {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+
+      setExecutionStepHint('Finalizing independent verification...');
       const res = await nexusApi.executeRecovery(plan.incidentId, {
         recoveryPlanId: plan.id,
         approvalId: approval?.id || '',
@@ -177,6 +204,11 @@ export function RecoveryCenterPage({
     } finally {
       setExecutingPlanId(null);
       setExecutionStepHint('');
+      setLiveStepProgress((prev) => {
+        const next = { ...prev };
+        delete next[plan.id];
+        return next;
+      });
     }
   };
 
@@ -540,14 +572,39 @@ export function RecoveryCenterPage({
                     </div>
 
                     <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3.5 space-y-2">
-                      <p className="font-semibold text-slate-200">Execution Steps ({plan.steps.length})</p>
+                      <p className="font-semibold text-slate-200">
+                        Execution Steps ({plan.steps.length})
+                        {executingPlanId === plan.id && liveStepProgress[plan.id] && (
+                          <span className="ml-2 font-mono text-[11px] text-cyan-400">· LIVE EXECUTION</span>
+                        )}
+                      </p>
                       <ol className="space-y-1.5 text-slate-300">
-                        {plan.steps.map((s) => (
-                          <li key={s.order}>
-                            <span className="font-mono text-cyan-400">{s.order}.</span>{' '}
-                            <span className="font-medium text-slate-200">{s.title}:</span> {s.detail}
-                          </li>
-                        ))}
+                        {plan.steps.map((s) => {
+                          const liveState = liveStepProgress[plan.id]?.[s.order];
+                          return (
+                            <li key={s.order} className="flex items-start justify-between gap-2">
+                              <div>
+                                <span className="font-mono text-cyan-400">{s.order}.</span>{' '}
+                                <span className="font-medium text-slate-200">{s.title}:</span> {s.detail}
+                              </div>
+                              {liveState && (
+                                <span
+                                  className={`font-mono text-[10px] shrink-0 px-1.5 py-0.5 rounded border ${
+                                    liveState === 'COMPLETED'
+                                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                                      : liveState === 'RUNNING'
+                                        ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
+                                        : liveState === 'FAILED'
+                                          ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                                          : 'border-slate-700 bg-slate-900 text-slate-400'
+                                  }`}
+                                >
+                                  {liveState}
+                                </span>
+                              )}
+                            </li>
+                          );
+                        })}
                       </ol>
                     </div>
 

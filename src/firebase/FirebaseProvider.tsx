@@ -13,6 +13,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { auth, firebaseMetadata, googleProvider, testConnection } from './config';
 import {
   createWatchlistNote,
@@ -56,6 +57,7 @@ interface FirebaseContextValue {
 const FirebaseContext = createContext<FirebaseContextValue | null>(null);
 
 export function FirebaseProvider({ children }: { children: ReactNode }) {
+  const { isDemoMode } = useOperatingMode();
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
@@ -67,10 +69,23 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   const [syncError, setSyncError] = useState<Error | null>(null);
 
   useEffect(() => {
+    if (isDemoMode) {
+      setFirestoreOnline(null);
+      return;
+    }
     void testConnection().then((ok) => setFirestoreOnline(ok));
-  }, []);
+  }, [isDemoMode]);
 
   useEffect(() => {
+    if (isDemoMode) {
+      setAuthReady(true);
+      setProfile(null);
+      setWorkspaceId(null);
+      setWorkspace(null);
+      setWatchlist([]);
+      setSyncError(null);
+      return;
+    }
     const unsubAuth = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
@@ -83,10 +98,10 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       }
     });
     return () => unsubAuth();
-  }, []);
+  }, [isDemoMode]);
 
   useEffect(() => {
-    if (!authReady || !user || !user.emailVerified) {
+    if (isDemoMode || !authReady || !user || !user.emailVerified) {
       return;
     }
 
@@ -113,10 +128,10 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authReady, user]);
+  }, [isDemoMode, authReady, user]);
 
   useEffect(() => {
-    if (!authReady || !user || !user.emailVerified || !workspaceId) {
+    if (isDemoMode || !authReady || !user || !user.emailVerified || !workspaceId) {
       return;
     }
 
@@ -137,13 +152,16 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       unsubWorkspace();
       unsubWatchlist();
     };
-  }, [authReady, user, workspaceId]);
+  }, [isDemoMode, authReady, user, workspaceId]);
 
   const clearSyncError = useCallback(() => {
     setSyncError(null);
   }, []);
 
   const signInWithGoogle = useCallback(async () => {
+    if (isDemoMode) {
+      throw new Error('Firebase sign-in is disabled while DEMO MODE is active. Switch to LIVE MODE to authenticate.');
+    }
     setAuthBusy(true);
     setSyncError(null);
     try {
@@ -152,7 +170,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     } finally {
       setAuthBusy(false);
     }
-  }, []);
+  }, [isDemoMode]);
 
   const signOutUser = useCallback(async () => {
     setAuthBusy(true);
@@ -165,6 +183,9 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
 
   const togglePinnedService = useCallback(
     async (serviceId: string) => {
+      if (isDemoMode) {
+        throw new Error('Firestore workspace mutations are blocked in DEMO MODE.');
+      }
       if (!workspace) return;
       const exists = workspace.pinnedServices.includes(serviceId);
       const next = exists
@@ -172,11 +193,14 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         : [...workspace.pinnedServices, serviceId];
       await updateWorkspacePinnedServices(workspace, next);
     },
-    [workspace]
+    [isDemoMode, workspace]
   );
 
   const addWatchlistNote = useCallback(
     async (input: { incidentId: string; title: string; note: string; priority: WatchlistPriority }) => {
+      if (isDemoMode) {
+        throw new Error('Firestore watchlist writes are blocked in DEMO MODE.');
+      }
       if (!user || !workspaceId) return;
       await createWatchlistNote({
         workspaceId,
@@ -187,23 +211,29 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         priority: input.priority,
       });
     },
-    [user, workspaceId]
+    [isDemoMode, user, workspaceId]
   );
 
   const resolveNote = useCallback(
     async (noteId: string) => {
+      if (isDemoMode) {
+        throw new Error('Firestore watchlist updates are blocked in DEMO MODE.');
+      }
       if (!workspaceId) return;
       await resolveWatchlistNote(workspaceId, noteId);
     },
-    [workspaceId]
+    [isDemoMode, workspaceId]
   );
 
   const deleteNote = useCallback(
     async (noteId: string) => {
+      if (isDemoMode) {
+        throw new Error('Firestore watchlist deletions are blocked in DEMO MODE.');
+      }
       if (!workspaceId) return;
       await removeWatchlistNote(workspaceId, noteId);
     },
-    [workspaceId]
+    [isDemoMode, workspaceId]
   );
 
   const value = useMemo<FirebaseContextValue>(

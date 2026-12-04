@@ -125,7 +125,7 @@ export async function createServerApp(httpServer?: http.Server) {
       QBITE_EVENT_INGEST_SECRET: process.env.QBITE_EVENT_INGEST_SECRET,
       QBITE_ALLOWED_ORIGINS: process.env.QBITE_ALLOWED_ORIGINS,
       NEXUS_OPS_TOKEN: process.env.NEXUS_OPS_TOKEN,
-      NEXUS_ADMIN_EMAILS: process.env.NEXUS_ADMIN_EMAILS || 'manojreddy8022@gmail.com',
+      NEXUS_ADMIN_EMAILS: process.env.NEXUS_ADMIN_EMAILS || 'manojreddy8022@gmail.com,manojreddy8283@gmail.com',
       QBITE_RATE_LIMIT_IP_MAX: process.env.QBITE_RATE_LIMIT_IP_MAX,
       QBITE_RATE_LIMIT_USER_MAX: process.env.QBITE_RATE_LIMIT_USER_MAX,
     };

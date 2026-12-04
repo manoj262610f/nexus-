@@ -12,25 +12,40 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { ConfirmModal } from '../components/ConfirmModal';
 import type { ToastMessage } from '../components/Toast';
+import { useOperatingMode } from '../context/OperatingModeContext';
+import { demoProvider } from '../demo/demoProvider';
 import { nexusApi } from '../services/api';
-import type { DemoScenario, Incident, SimulatedFaultResult, SimulatedFaultType } from '../types/nexus';
+import type {
+  DemoScenario,
+  DemoScenarioKey,
+  Incident,
+  IncidentSeverity,
+  SimulatedFaultResult,
+  SimulatedFaultType,
+} from '../types/nexus';
 import type { NavTab } from '../types/nav';
 import { severityTextClass, statusLabel, statusTextClass } from '../utils/format';
 
-const FAULT_TYPES: { value: SimulatedFaultType; label: string }[] = [
-  { value: 'SERVICE_OUTAGE', label: 'Service Outage (HTTP 503)' },
-  { value: 'API_FAILURE', label: 'API 5xx Failure Burst' },
-  { value: 'DB_CONNECTIVITY', label: 'DB Connectivity Exhaustion' },
-  { value: 'LATENCY_SPIKE', label: 'Latency Spike (p95 > 3900ms)' },
+const CUSTOM_SCENARIO_TYPES: { value: DemoScenarioKey; faultType: SimulatedFaultType; label: string; defaultService: string }[] = [
+  { value: 'ORDER_WRITE_FAILURE', faultType: 'DB_CONNECTIVITY', label: 'Order Write Failure (DB Timeout)', defaultService: 'firebase-database' },
+  { value: 'ORDER_STATUS_STALL', faultType: 'API_FAILURE', label: 'Order Status Update Delay', defaultService: 'background-worker' },
+  { value: 'KITCHEN_QUEUE_LAG', faultType: 'API_FAILURE', label: 'Kitchen Queue Synchronization Lag', defaultService: 'kitchen-portal' },
+  { value: 'MENU_SYNC_MISMATCH', faultType: 'API_FAILURE', label: 'Menu Synchronization Mismatch', defaultService: 'admin-portal' },
+  { value: 'NOTIFICATION_DELIVERY_FAILURE', faultType: 'SERVICE_OUTAGE', label: 'Notification Delivery Failure', defaultService: 'notification-service' },
+  { value: 'CLIENT_RUNTIME_ERROR', faultType: 'SERVICE_OUTAGE', label: 'Client Portal Runtime Exception', defaultService: 'student-portal' },
+  { value: 'SERVICE_LATENCY_SPIKE', faultType: 'LATENCY_SPIKE', label: 'High API Latency Spike', defaultService: 'menu-api' },
 ];
 
 const QBITE_SERVICES = [
-  'order-api',
-  'firebase-database',
   'student-portal',
   'kitchen-portal',
-  'notification-service',
   'admin-portal',
+  'auth-service',
+  'order-api',
+  'menu-api',
+  'notification-service',
+  'firebase-database',
+  'background-worker',
 ];
 
 interface ScenarioLabPageProps {
@@ -48,14 +63,17 @@ export function ScenarioLabPage({
   onRefreshShell,
   onToast,
 }: ScenarioLabPageProps) {
+  const { isDemoMode } = useOperatingMode();
   const [scenarios, setScenarios] = useState<(DemoScenario & { incident: Incident | null })[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeGroup, setActiveGroup] = useState<'QBITE' | 'NEXUS_LEGACY'>('QBITE');
   const [resetTarget, setResetTarget] = useState<string | null>(null);
   const [resetAllConfirmOpen, setResetAllConfirmOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [faultType, setFaultType] = useState<SimulatedFaultType>('SERVICE_OUTAGE');
+  const [scenarioKey, setScenarioKey] = useState<DemoScenarioKey>('ORDER_WRITE_FAILURE');
+  const [customSeverity, setCustomSeverity] = useState<IncidentSeverity>('CRITICAL');
   const [targetService, setTargetService] = useState<string>('order-api');
+  const [customDescription, setCustomDescription] = useState('');
   const [faultResult, setFaultResult] = useState<SimulatedFaultResult | null>(null);
 
   const loadScenarios = useCallback(async () => {
@@ -132,13 +150,58 @@ export function ScenarioLabPage({
   const handleTriggerFault = async () => {
     setBusyId('FAULT_SIM');
     try {
-      const res = await nexusApi.triggerSimulatedFault({
-        faultType,
-        targetService,
-        actor: operatorName,
-      });
-      setFaultResult(res);
-      onToast('warning', `${faultType} Injected on ${targetService}`, res.message);
+      const selectedMeta = CUSTOM_SCENARIO_TYPES.find((c) => c.value === scenarioKey) || CUSTOM_SCENARIO_TYPES[0];
+      if (isDemoMode) {
+        const injected = demoProvider.injectCustomScenario({
+          scenarioKeyOrIncidentId: scenarioKey,
+          severity: customSeverity,
+          affectedService: targetService,
+          description: customDescription.trim() || undefined,
+          actor: operatorName,
+        });
+        setFaultResult({
+          ok: true,
+          faultType: selectedMeta.faultType,
+          targetService,
+          correlatedService: selectedMeta.defaultService,
+          incident: injected.incident,
+          logs: [],
+          ticket: {
+            id: `TKT-${injected.incident.id}`,
+            incidentId: injected.incident.id,
+            title: injected.incident.title,
+            description: injected.incident.description,
+            category: injected.incident.category,
+            severity: injected.incident.severity,
+            priority: customSeverity === 'CRITICAL' ? 'P1' : customSeverity === 'HIGH' ? 'P2' : 'P3',
+            status: 'NEW',
+            assignedTeam: 'Order Processing SRE',
+            assignedOperator: operatorName,
+            affectedService: targetService,
+            aiDiagnosis: null,
+            selectedRunbookId: null,
+            selectedRunbookName: null,
+            approvalStatus: 'NOT_REQUESTED',
+            executionStatus: 'NOT_STARTED',
+            verificationResult: null,
+            resolutionNotes: null,
+            createdAt: injected.incident.createdAt,
+            updatedAt: injected.incident.updatedAt,
+            activityHistory: [],
+          },
+          enterprise: (await nexusApi.getEnterprise()).enterprise,
+          message: `Injected ${injected.scenarioName} (${injected.incident.id}) targeting ${targetService}.`,
+        });
+        onToast('warning', `${injected.scenarioName} Injected`, `${injected.incident.id} created on ${targetService}`);
+      } else {
+        const res = await nexusApi.triggerSimulatedFault({
+          faultType: selectedMeta.faultType,
+          targetService,
+          actor: operatorName,
+        });
+        setFaultResult(res);
+        onToast('warning', `${selectedMeta.label} Injected on ${targetService}`, res.message);
+      }
       await Promise.all([loadScenarios(), onRefreshShell()]);
     } catch (err) {
       onToast('error', 'Simulated fault injection failed', err instanceof Error ? err.message : undefined);
@@ -204,27 +267,44 @@ export function ScenarioLabPage({
         </div>
       </div>
 
-      {/* Multi-Fault Correlated Simulation Generator */}
+      {/* Multi-Fault Custom Scenario Builder */}
       <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="space-y-3">
           <div>
             <div className="text-xs font-mono text-amber-300">
-              REALISTIC FAULT GENERATOR · SIMULATION MODE ONLY
+              CUSTOM INCIDENT INJECTION BUILDER · SIMULATION MODE ONLY
             </div>
             <h3 className="text-sm font-semibold text-white mt-0.5">
-              Generate Custom QBite Fault + Correlated Multi-Service Logs + IT Ticket
+              Inject Any of 7 QBite Failure Scenarios + Custom Severity, Affected Service &amp; Description
             </h3>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 flex-1 max-w-2xl text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 text-xs">
             <select
-              aria-label="Simulated fault type"
-              value={faultType}
-              onChange={(e) => setFaultType(e.target.value as SimulatedFaultType)}
-              className="rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-slate-100"
+              aria-label="Scenario type"
+              value={scenarioKey}
+              onChange={(e) => {
+                const val = e.target.value as DemoScenarioKey;
+                setScenarioKey(val);
+                const meta = CUSTOM_SCENARIO_TYPES.find((c) => c.value === val);
+                if (meta) setTargetService(meta.defaultService);
+              }}
+              className="md:col-span-4 rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-slate-100"
             >
-              {FAULT_TYPES.map((f) => (
+              {CUSTOM_SCENARIO_TYPES.map((f) => (
                 <option key={f.value} value={f.value}>
                   {f.label}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Custom severity"
+              value={customSeverity}
+              onChange={(e) => setCustomSeverity(e.target.value as IncidentSeverity)}
+              className="md:col-span-2 rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-slate-100"
+            >
+              {(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const).map((sev) => (
+                <option key={sev} value={sev}>
+                  {sev}
                 </option>
               ))}
             </select>
@@ -232,7 +312,7 @@ export function ScenarioLabPage({
               aria-label="Target QBite service"
               value={targetService}
               onChange={(e) => setTargetService(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 font-mono text-slate-100"
+              className="md:col-span-3 rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 font-mono text-slate-100"
             >
               {QBITE_SERVICES.map((svc) => (
                 <option key={svc} value={svc}>
@@ -244,12 +324,19 @@ export function ScenarioLabPage({
               type="button"
               disabled={busyId !== null}
               onClick={() => void handleTriggerFault()}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium disabled:opacity-50 whitespace-nowrap"
+              className="md:col-span-3 inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-medium disabled:opacity-50 whitespace-nowrap"
             >
               <Zap className="w-3.5 h-3.5" />
               <span>{busyId === 'FAULT_SIM' ? 'Injecting...' : 'Inject Simulated Fault'}</span>
             </button>
           </div>
+          <input
+            type="text"
+            value={customDescription}
+            onChange={(e) => setCustomDescription(e.target.value)}
+            placeholder="Optional custom fault description (e.g. Lunch rush checkout surge blocking order commits on counter #2)..."
+            className="w-full rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-xs text-slate-100 placeholder-slate-500"
+          />
         </div>
 
         {faultResult && (
@@ -261,7 +348,7 @@ export function ScenarioLabPage({
                 <span className="text-amber-300">{faultResult.ticket.id}</span>
                 <span className="text-slate-500">·</span>
                 <span className="text-slate-300">
-                  {faultResult.targetService} ↔ {faultResult.correlatedService} ({faultResult.logs.length} log bundles)
+                  {faultResult.targetService} ↔ {faultResult.correlatedService}
                 </span>
               </div>
               <p className="text-slate-200">{faultResult.message}</p>
@@ -508,7 +595,7 @@ export function ScenarioLabPage({
       <ConfirmModal
         open={resetAllConfirmOpen}
         title="Reset All QBite Services & Scenarios to Healthy Baseline?"
-        description="Restores all 6 QBite virtual services to HEALTHY, resets workflows to OPERATIONAL, and clears active injected outages for INC-QB001..INC-QB006 cleanly so you can re-inject anytime."
+        description="Restores all 9 QBite virtual services to HEALTHY, resets workflows to OPERATIONAL, and clears active injected outages for INC-QB001..INC-QB008 cleanly so you can re-inject anytime."
         confirmLabel="Reset All QBite Healthy"
         busy={busyId === 'RESET_ALL'}
         onCancel={() => setResetAllConfirmOpen(false)}

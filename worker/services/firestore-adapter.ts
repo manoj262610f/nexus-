@@ -823,7 +823,11 @@ export class FirestoreStorageAdapter implements StorageAdapter {
       writes.push(
         this.buildUpsertWrite('nexus_executions', exe.id, {
           ...exe,
+          runbookId: exe.runbookId ?? null,
           simulated: true,
+          cancelled: Boolean(exe.cancelled),
+          rolledBack: Boolean(exe.rolledBack),
+          stepResults: Array.isArray(exe.stepResults) ? exe.stepResults : [],
         } as unknown as Record<string, unknown>)
       );
     }
@@ -1056,7 +1060,11 @@ export class FirestoreStorageAdapter implements StorageAdapter {
       writes.push(
         this.buildUpsertWrite('nexus_executions', baseline.execution.id, {
           ...baseline.execution,
+          runbookId: baseline.execution.runbookId ?? null,
           simulated: true,
+          cancelled: Boolean(baseline.execution.cancelled),
+          rolledBack: Boolean(baseline.execution.rolledBack),
+          stepResults: Array.isArray(baseline.execution.stepResults) ? baseline.execution.stepResults : [],
         } as unknown as Record<string, unknown>)
       );
     }
@@ -1577,6 +1585,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
   public async addRecoveryPlan(plan: RecoveryPlan): Promise<void> {
     const normalized: RecoveryPlan = {
       ...plan,
+      actionName: String(plan.actionName || '').slice(0, 240),
       investigationId: plan.investigationId ?? null,
     };
     await this.commitWrites([
@@ -1808,6 +1817,18 @@ export class FirestoreStorageAdapter implements StorageAdapter {
   }
 
   private mapTriage(docId: string, data: Record<string, unknown>, meta?: FirestoreDocMeta): AITriageResult {
+    const rawEscalation = nonEmptyStr(data.escalationLevel);
+    const escalationLevel =
+      rawEscalation === 'L1_MONITOR' ||
+      rawEscalation === 'L2_SRE_ONCALL' ||
+      rawEscalation === 'L3_SERVICE_OWNER'
+        ? rawEscalation
+        : undefined;
+    const escalationReason = nonEmptyStr(data.escalationReason) ?? undefined;
+    const troubleshootingSteps = Array.isArray(data.troubleshootingSteps)
+      ? data.troubleshootingSteps.map(String)
+      : undefined;
+
     return {
       id: nonEmptyStr(data.id) || docId,
       incidentId: nonEmptyStr(data.incidentId) || '',
@@ -1821,6 +1842,9 @@ export class FirestoreStorageAdapter implements StorageAdapter {
       evidenceSummary: nonEmptyStr(data.evidenceSummary) || '',
       recommendedNextAction: nonEmptyStr(data.recommendedNextAction) || '',
       recommendedRunbookId: nonEmptyStr(data.recommendedRunbookId),
+      ...(escalationLevel ? { escalationLevel } : {}),
+      ...(escalationReason ? { escalationReason } : {}),
+      ...(troubleshootingSteps ? { troubleshootingSteps } : {}),
       provider: (nonEmptyStr(data.provider) as AITriageResult['provider']) || 'DEMO_DETERMINISTIC',
       autoProcessed: Boolean(data.autoProcessed),
       createdAt: nonEmptyStr(data.createdAt) || meta?.createTime || meta?.updateTime || new Date().toISOString(),

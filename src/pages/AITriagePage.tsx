@@ -10,6 +10,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi } from '../services/api';
 import type { NavTab } from '../types/nav';
 import type { AITriageResult, EscalationLevel, Incident, RunbookRecord } from '../types/nexus';
@@ -38,6 +39,7 @@ export function AITriagePage({
   onToast,
   onDataChanged,
 }: AITriagePageProps) {
+  const { isDemoMode } = useOperatingMode();
   const [triageResults, setTriageResults] = useState<AITriageResult[]>([]);
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [runbooks, setRunbooks] = useState<RunbookRecord[]>([]);
@@ -65,7 +67,7 @@ export function AITriagePage({
 
   useEffect(() => {
     void loadTriageData();
-  }, [loadTriageData]);
+  }, [loadTriageData, isDemoMode]);
 
   useEffect(() => {
     if (!selectedIncidentId && incidents[0]) {
@@ -171,29 +173,43 @@ export function AITriagePage({
             </select>
           </div>
 
-          <div className="md:col-span-3">
-            <button
-              type="button"
-              disabled={running || !targetIncidentId}
-              onClick={() => void handleRunTriage(false)}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-medium disabled:opacity-50 whitespace-nowrap"
-            >
-              <Play className="w-3.5 h-3.5" />
-              <span>{running ? 'Running...' : 'Run Gemini Triage'}</span>
-            </button>
+          <div className={isDemoMode ? 'md:col-span-6' : 'md:col-span-3'}>
+            {isDemoMode ? (
+              <button
+                type="button"
+                disabled={running || !targetIncidentId}
+                onClick={() => void handleRunTriage(true)}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium disabled:opacity-50 whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{running ? 'Running Simulated Triage...' : 'Run Demo Triage (Simulated)'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={running || !targetIncidentId}
+                onClick={() => void handleRunTriage(false)}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-medium disabled:opacity-50 whitespace-nowrap"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>{running ? 'Running...' : 'Run Gemini Triage'}</span>
+              </button>
+            )}
           </div>
 
-          <div className="md:col-span-3">
-            <button
-              type="button"
-              disabled={running || !targetIncidentId}
-              onClick={() => void handleRunTriage(true)}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-slate-200 font-medium disabled:opacity-50 whitespace-nowrap"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              <span>Run Demo Triage</span>
-            </button>
-          </div>
+          {!isDemoMode && (
+            <div className="md:col-span-3">
+              <button
+                type="button"
+                disabled={running || !targetIncidentId}
+                onClick={() => void handleRunTriage(true)}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-slate-200 font-medium disabled:opacity-50 whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                <span>Run Demo Triage</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -271,9 +287,33 @@ export function AITriagePage({
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block">Affected Service</span>
+                <span className="text-slate-500 block">Primary Service</span>
                 <span className="font-mono text-cyan-300">{activeTriage.affectedService}</span>
               </div>
+              {(activeTriage.slaTarget || activeTriage.slaUrgency) && (
+                <>
+                  <div className="col-span-2">
+                    <span className="text-slate-500 block">SLA Target</span>
+                    <span className="font-mono text-slate-200">{activeTriage.slaTarget || 'Standard SLA'}</span>
+                  </div>
+                  <div className="col-span-2">
+                    <span className="text-slate-500 block">SLA Urgency</span>
+                    <span className="font-mono text-amber-300">{activeTriage.slaUrgency || 'HIGH_URGENCY'}</span>
+                  </div>
+                </>
+              )}
+              {activeTriage.affectedServices && activeTriage.affectedServices.length > 0 && (
+                <div className="col-span-2 sm:col-span-4 pt-2 border-t border-slate-800/70">
+                  <span className="text-slate-500 block mb-1">Impacted &amp; Upstream QBite Services</span>
+                  <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
+                    {activeTriage.affectedServices.map((svc) => (
+                      <span key={svc} className="px-2 py-0.5 rounded border border-slate-700 bg-[#0B1220] text-cyan-300">
+                        {svc}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="space-y-3 text-xs">

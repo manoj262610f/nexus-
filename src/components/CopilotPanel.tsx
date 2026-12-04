@@ -1,5 +1,6 @@
 import { AlertTriangle, Bot, Send, Shield, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi } from '../services/api';
 import type { CopilotResponse } from '../types/nexus';
 
@@ -9,15 +10,19 @@ interface CopilotPanelProps {
 }
 
 const SUGGESTED_QUESTIONS = [
-  'Why is this incident classified at its current severity?',
-  'Which log lines support the primary hypothesis?',
-  'What is the current health and latency of the affected QBite service?',
+  'What is happening in QBite?',
+  'Which service is currently failing?',
+  'What is our most critical incident?',
+  'Why are orders failing?',
+  'What is the current infrastructure health?',
+  'Which incidents are awaiting approval?',
   'Which runbook is recommended and are preconditions satisfied?',
-  'What is the linked IT ticket status, priority, and assigned team?',
+  'Has recovery been verified?',
   'What evidence is missing to confirm root cause?',
 ];
 
 export function CopilotPanel({ incidentId, hasReport }: CopilotPanelProps) {
+  const { isDemoMode } = useOperatingMode();
   const [question, setQuestion] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -25,11 +30,11 @@ export function CopilotPanel({ incidentId, hasReport }: CopilotPanelProps) {
 
   useEffect(() => {
     setError(null);
-  }, [incidentId]);
+  }, [incidentId, isDemoMode]);
 
   const history = historyByIncident[incidentId] || [];
 
-  const submitQuestion = async (q: string, useRuleFallback = false) => {
+  const submitQuestion = async (q: string, useRuleFallback = isDemoMode) => {
     const clean = q.trim();
     if (clean.length < 3 || loading) return;
     setLoading(true);
@@ -40,7 +45,7 @@ export function CopilotPanel({ incidentId, hasReport }: CopilotPanelProps) {
         ...prev,
         [incidentId]: [response, ...(prev[incidentId] || [])],
       }));
-      if (!useRuleFallback) setQuestion('');
+      setQuestion('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Copilot request failed.');
     } finally {
@@ -54,11 +59,14 @@ export function CopilotPanel({ incidentId, hasReport }: CopilotPanelProps) {
         <div>
           <div className="flex items-center gap-2 text-xs font-mono text-cyan-400">
             <Bot className="w-4 h-4" />
-            <span>NEXUS COPILOT · MULTI-DOMAIN GROUNDED Q&amp;A</span>
+            <span>
+              NEXUS COPILOT ·{' '}
+              {isDemoMode ? 'SIMULATED DEMO COPILOT (OFFLINE ENGINE)' : 'MULTI-DOMAIN GROUNDED Q&A'}
+            </span>
           </div>
           <p className="text-xs text-slate-400 mt-1">
             Ask questions grounded across <span className="font-mono text-slate-200">{incidentId}</span> metadata, logs,{' '}
-            {hasReport ? 'investigation report, ' : ''}QBite service telemetry, runbooks, and linked IT ticket state.
+            {hasReport ? 'investigation report, ' : ''}QBite 9-service telemetry, runbooks, approvals, and linked IT ticket state.
           </p>
         </div>
         <span className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-400">
@@ -76,7 +84,7 @@ export function CopilotPanel({ incidentId, hasReport }: CopilotPanelProps) {
             disabled={loading}
             onClick={() => {
               setQuestion(sq);
-              void submitQuestion(sq, false);
+              void submitQuestion(sq, isDemoMode);
             }}
             className="text-left px-2.5 py-1.5 rounded-lg border border-slate-800 bg-[#070B14] hover:border-cyan-500/40 text-[11px] text-slate-300 hover:text-white transition-colors disabled:opacity-50"
           >
@@ -89,7 +97,7 @@ export function CopilotPanel({ incidentId, hasReport }: CopilotPanelProps) {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          void submitQuestion(question, false);
+          void submitQuestion(question, isDemoMode);
         }}
         className="flex gap-2"
       >

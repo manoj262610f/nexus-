@@ -1,5 +1,6 @@
-import { ArrowRight, Building2, Cloud, LogIn, Play, ShieldCheck, Terminal, UtensilsCrossed } from 'lucide-react';
+import { ArrowRight, Building2, Cloud, Database, FlaskConical, LogIn, Play, Radio, ShieldCheck, Terminal, UtensilsCrossed } from 'lucide-react';
 import { useState } from 'react';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { useFirebase } from '../firebase/FirebaseProvider';
 
 interface EntryScreenProps {
@@ -10,6 +11,7 @@ interface EntryScreenProps {
 
 export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScreenProps) {
   const { user, authBusy, firestoreOnline, metadata, signInWithGoogle, signOutUser } = useFirebase();
+  const { mode, setMode, isDemoMode } = useOperatingMode();
   const [operatorName, setOperatorName] = useState('Alex Rivera (Demo SRE Lead)');
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -33,9 +35,11 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
         <div className="lg:col-span-7 space-y-6">
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-cyan-400 tracking-wide">
             <ShieldCheck className="w-4 h-4" />
-            <span>QBite – SVCE Smart Cafe Synthetic Simulation</span>
+            <span>QBite – SVCE Smart Cafe Operations Platform</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono">{storageMode === 'FIRESTORE' ? 'Cloud Firestore Persistence' : 'Simulation Mode'}</span>
+            <span className="font-mono">
+              {isDemoMode ? 'DEMO MODE (Standalone Simulation)' : storageMode === 'FIRESTORE' ? 'LIVE MODE (Firestore)' : 'LIVE MODE'}
+            </span>
           </div>
 
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white leading-tight [text-wrap:balance]">
@@ -51,42 +55,42 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
 
           <p className="text-sm sm:text-base text-slate-400 leading-relaxed max-w-xl">
             Enterprise IT incident intelligence platform demonstrated on{' '}
-            <span className="text-slate-200 font-medium">QBite – SVCE Smart Cafe</span>. Investigate Student, Kitchen,
-            and Administrator workflow disruptions across 6 interconnected virtual services and 6 injectable QBite
-            failure scenarios (plus 5 legacy benchmark scenarios).
+            <span className="text-slate-200 font-medium">QBite – SVCE Smart Cafe</span>. Monitor 9 interconnected
+            services, inject 7 realistic cafeteria outages, triage with simulated AI, enforce human approvals, and verify
+            recovery end-to-end.
           </p>
 
           <div className="rounded-lg border border-amber-500/30 bg-[#0B1220] p-4 flex items-start gap-3">
             <Building2 className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
             <div className="text-xs text-slate-300 space-y-1">
-              <p className="font-medium text-white">Cloud Firestore Persistence &amp; QBite Isolation</p>
+              <p className="font-medium text-white">Mode Isolation &amp; Live Infrastructure Protection</p>
               <p className="text-slate-400">
-                NEXUS AI persists operational records exclusively in Cloud Firestore database{' '}
-                <span className="font-mono text-cyan-300">{metadata.firestoreDatabaseId}</span>. Recovery executions
-                and fault-injection scenarios operate in a controlled sandbox so live QBite production data remains
-                read-only and untouched.
+                <strong className="text-cyan-300">Demo Mode</strong> runs 100% locally in a deterministic sandbox with zero
+                external Firebase or Gemini calls. <strong className="text-emerald-300">Live Mode</strong> preserves real
+                connectors for <span className="font-mono text-cyan-300">{metadata.firestoreDatabaseId}</span>, Gemini API,
+                and QBite telemetry when external credentials are connected.
               </p>
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-800/80">
             <div>
-              <p className="text-xs font-medium text-slate-400">9-Stage AI Engine</p>
-              <p className="text-sm text-slate-200 mt-1">Separates observed facts, missing evidence, and hypotheses</p>
+              <p className="text-xs font-medium text-slate-400">9-Service QBite Twins</p>
+              <p className="text-sm text-slate-200 mt-1">12 live telemetry metrics + dependency cascade simulation</p>
             </div>
             <div>
               <p className="text-xs font-medium text-slate-400">Human Approval Gate</p>
-              <p className="text-sm text-slate-200 mt-1">SHA-256 plan hash validation &amp; operator sign-off</p>
+              <p className="text-sm text-slate-200 mt-1">SHA-256 plan hash validation &amp; rejection enforcement</p>
             </div>
             <div>
               <p className="text-xs font-medium text-slate-400">Verified Recovery</p>
-              <p className="text-sm text-slate-200 mt-1">Before/after HTTP, latency, and error-rate verification</p>
+              <p className="text-sm text-slate-200 mt-1">Step-by-step execution &amp; before/after health proof</p>
             </div>
           </div>
         </div>
 
         <div className="lg:col-span-5">
-          <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-6 sm:p-8 space-y-6">
+          <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-6 sm:p-8 space-y-5">
             <div>
               <div className="flex items-center gap-2 text-xs font-mono text-violet-400 mb-1">
                 <UtensilsCrossed className="w-3.5 h-3.5" />
@@ -94,8 +98,45 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
               </div>
               <h2 className="text-lg font-semibold text-white">Intelligence Command Centre</h2>
               <p className="text-xs text-slate-400 mt-1">
-                Sign in with Google for Firebase Cloud Sync or enter a demo operator identity to launch the 21 modules.
+                Choose your operating mode and enter the 23-module operations workspace.
               </p>
+            </div>
+
+            {/* Mode Selector */}
+            <div className="space-y-2">
+              <span className="block text-xs font-medium text-slate-300">Operating Mode</span>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setMode('DEMO')}
+                  className={`text-left rounded-lg border p-3 transition-colors ${
+                    mode === 'DEMO'
+                      ? 'border-cyan-500 bg-cyan-500/10 text-white'
+                      : 'border-slate-800 bg-[#070B14] text-slate-400 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    <FlaskConical className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>DEMO MODE</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1">Offline simulation · No keys required</p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode('LIVE')}
+                  className={`text-left rounded-lg border p-3 transition-colors ${
+                    mode === 'LIVE'
+                      ? 'border-emerald-500 bg-emerald-500/10 text-white'
+                      : 'border-slate-800 bg-[#070B14] text-slate-400 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    <Radio className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>LIVE MODE</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1">Real Firebase · Gemini · QBite</p>
+                </button>
+              </div>
             </div>
 
             <div className="space-y-4">
@@ -108,7 +149,7 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
                   type="text"
                   value={effectiveOperator}
                   onChange={(e) => setOperatorName(e.target.value)}
-                  disabled={Boolean(user)}
+                  disabled={Boolean(user) && !isDemoMode}
                   className="w-full rounded-lg border border-slate-700 bg-[#070B14] px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-500 disabled:opacity-75"
                   placeholder="Enter operator name"
                 />
@@ -116,31 +157,40 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
 
               <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3.5 space-y-2 text-xs">
                 <div className="flex items-center justify-between text-slate-300">
-                  <span className="text-slate-400">Primary Enterprise</span>
-                  <span className="font-mono text-cyan-400">QBite – SVCE Smart Cafe</span>
-                </div>
-                <div className="flex items-center justify-between text-slate-300">
-                  <span className="text-slate-400">Firebase Cloud Sync</span>
-                  <span className={`font-mono ${user ? 'text-emerald-400' : firestoreOnline === false ? 'text-rose-400' : 'text-cyan-300'}`}>
-                    {user
-                      ? `Signed in (${user.email || 'Google'})`
-                      : `${metadata.projectId} / ${metadata.firestoreDatabaseId} · Ready`}
+                  <span className="text-slate-400">Active Engine</span>
+                  <span className={`font-mono ${isDemoMode ? 'text-cyan-400' : 'text-emerald-400'}`}>
+                    {isDemoMode ? 'Deterministic Sandbox v2' : 'Live Integration Stack'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-slate-300">
-                  <span className="text-slate-400">Persistence Adapter</span>
-                  <span className="font-mono text-slate-200">
-                    {storageMode === 'FIRESTORE'
-                      ? `Cloud Firestore (${metadata.firestoreDatabaseId})`
-                      : 'Demo Snapshot Store'}
+                  <span className="text-slate-400">Datastore</span>
+                  <span className="font-mono text-slate-200 flex items-center gap-1">
+                    <Database className="w-3 h-3 text-slate-400" />
+                    {isDemoMode
+                      ? 'Local Demo Store (Isolated)'
+                      : storageMode === 'FIRESTORE'
+                        ? `Firestore (${metadata.firestoreDatabaseId})`
+                        : 'Backend Unavailable'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-slate-300">
-                  <span className="text-slate-400">Gemini Investigation</span>
-                  <span className={`font-mono ${geminiConfigured ? 'text-emerald-400' : 'text-amber-400'}`}>
-                    {geminiConfigured ? 'Configured (Server)' : 'Demo Analyzer Ready'}
+                  <span className="text-slate-400">AI Intelligence</span>
+                  <span className={`font-mono ${!isDemoMode && geminiConfigured ? 'text-emerald-400' : 'text-amber-400'}`}>
+                    {isDemoMode
+                      ? 'Simulated AI Engine (Offline)'
+                      : geminiConfigured
+                        ? 'Gemini Live Server'
+                        : 'Not Connected'}
                   </span>
                 </div>
+                {!isDemoMode && (
+                  <div className="flex items-center justify-between text-slate-300">
+                    <span className="text-slate-400">Firebase Auth</span>
+                    <span className={`font-mono ${user ? 'text-emerald-400' : firestoreOnline === false ? 'text-rose-400' : 'text-amber-300'}`}>
+                      {user ? user.email || 'Signed In' : 'Sign-in Required for Live'}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {authError && (
@@ -151,7 +201,7 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
             </div>
 
             <div className="space-y-3 pt-1">
-              {!user ? (
+              {!isDemoMode && !user && (
                 <button
                   type="button"
                   disabled={authBusy}
@@ -159,9 +209,11 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
                   className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-sm font-medium text-cyan-200 transition-colors disabled:opacity-50"
                 >
                   <LogIn className="w-4 h-4 text-cyan-400" />
-                  <span>{authBusy ? 'Connecting Google Account...' : 'Sign in with Google (Cloud Sync)'}</span>
+                  <span>{authBusy ? 'Connecting Google Account...' : 'Sign in with Google (Live Mode)'}</span>
                 </button>
-              ) : (
+              )}
+
+              {!isDemoMode && user && (
                 <div className="flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs">
                   <span className="flex items-center gap-2 text-emerald-200 truncate">
                     <Cloud className="w-3.5 h-3.5 shrink-0" />
@@ -183,7 +235,7 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
                 className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-sm font-medium text-white transition-colors"
               >
                 <Terminal className="w-4 h-4" />
-                <span>Enter Command Center</span>
+                <span>{isDemoMode ? 'Enter Demo Command Center' : 'Enter Live Command Center'}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
 
@@ -193,7 +245,7 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
                 className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 text-sm font-medium text-violet-200 transition-colors"
               >
                 <Play className="w-4 h-4 text-violet-400" />
-                <span>Launch Mission Mode (QBite Demo)</span>
+                <span>Launch Mission Mode</span>
               </button>
             </div>
           </div>

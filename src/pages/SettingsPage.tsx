@@ -1,6 +1,7 @@
 import { Activity, Cloud, LogIn, LogOut, Play, PlugZap, RotateCcw, ShieldCheck, UserCheck } from 'lucide-react';
 import { useState } from 'react';
 import { ConfirmModal } from '../components/ConfirmModal';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { useFirebase } from '../firebase/FirebaseProvider';
 import { nexusApi } from '../services/api';
 import type { HealthCheckReport } from '../types/nexus';
@@ -31,6 +32,7 @@ export function SettingsPage({
   onDemoResetComplete,
   onToast,
 }: SettingsPageProps) {
+  const { isDemoMode, mode, setMode } = useOperatingMode();
   const { user, authBusy, firestoreOnline, metadata, watchlist, signInWithGoogle, signOutUser } = useFirebase();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -43,7 +45,7 @@ export function SettingsPage({
       onToast(
         'success',
         'Demo Dataset Reset',
-        'Restored all QBite – SVCE Smart Cafe (INC-QB001..INC-QB006) and legacy benchmark scenarios.'
+        'Restored all QBite – SVCE Smart Cafe (INC-QB001..INC-QB008) scenarios cleanly.'
       );
       onDemoResetComplete();
     } catch (err) {
@@ -95,21 +97,47 @@ export function SettingsPage({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+          <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-1.5">
+            <span className="text-slate-400">Operating Mode</span>
+            <p className={`font-mono text-sm font-semibold ${isDemoMode ? 'text-amber-300' : 'text-emerald-400'}`}>
+              {mode} MODE
+            </p>
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setMode('DEMO')}
+                className={`px-2 py-1 rounded border font-mono text-[11px] ${
+                  isDemoMode ? 'border-amber-500/60 bg-amber-500/15 text-amber-200' : 'border-slate-700 text-slate-400'
+                }`}
+              >
+                DEMO
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('LIVE')}
+                className={`px-2 py-1 rounded border font-mono text-[11px] ${
+                  !isDemoMode ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200' : 'border-slate-700 text-slate-400'
+                }`}
+              >
+                LIVE
+              </button>
+            </div>
+          </div>
           <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-1.5">
             <span className="text-slate-400">Active Persistence Layer</span>
             <p className="font-mono text-sm text-cyan-400">{health?.database.engine || 'Demo Adapter'}</p>
             <p className="text-slate-400">{health?.database.detail}</p>
           </div>
           <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-1.5">
-            <span className="text-slate-400">Server-Side AI Engine</span>
-            <p className="font-mono text-sm text-white">{health?.gemini.model || 'gemini-4-hydrogen'}</p>
+            <span className="text-slate-400">AI Intelligence Engine</span>
+            <p className="font-mono text-sm text-white">{health?.gemini.model || 'simulated-demo-analyzer'}</p>
             <p className="text-slate-400">
               Status:{' '}
               <span className={health?.gemini.status === 'CONFIGURED' ? 'text-emerald-400' : 'text-amber-400'}>
-                {health?.gemini.status || 'CHECKING'}
+                {health?.gemini.status || 'NOT_CONFIGURED'}
               </span>{' '}
-              — Key stays strictly server-side.
+              — {isDemoMode ? 'Simulated local engine.' : 'Key stays strictly server-side.'}
             </p>
           </div>
         </div>
@@ -131,7 +159,7 @@ export function SettingsPage({
           {!user ? (
             <button
               type="button"
-              disabled={authBusy}
+              disabled={authBusy || isDemoMode}
               onClick={() => {
                 void signInWithGoogle()
                   .then((u) => {
@@ -144,10 +172,16 @@ export function SettingsPage({
                     onToast('error', 'Google sign-in failed', err instanceof Error ? err.message : undefined)
                   );
               }}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white disabled:opacity-50"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <LogIn className="w-3.5 h-3.5" />
-              <span>{authBusy ? 'Connecting...' : 'Sign in with Google'}</span>
+              <span>
+                {isDemoMode
+                  ? 'Firebase Auth Disabled (Demo Mode)'
+                  : authBusy
+                    ? 'Connecting...'
+                    : 'Sign in with Google'}
+              </span>
             </button>
           ) : (
             <button
@@ -167,8 +201,24 @@ export function SettingsPage({
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
           <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3.5 space-y-1">
             <span className="text-slate-400">Connection Status</span>
-            <p className={`font-mono font-semibold ${firestoreOnline === false ? 'text-rose-400' : 'text-emerald-400'}`}>
-              {firestoreOnline === false ? 'OFFLINE / CHECK CONFIG' : 'FIRESTORE ONLINE'}
+            <p
+              className={`font-mono font-semibold ${
+                isDemoMode
+                  ? 'text-amber-300'
+                  : firestoreOnline === true
+                    ? 'text-emerald-400'
+                    : firestoreOnline === false
+                      ? 'text-rose-400'
+                      : 'text-slate-400'
+              }`}
+            >
+              {isDemoMode
+                ? 'STANDBY (DEMO MODE)'
+                : firestoreOnline === true
+                  ? 'FIRESTORE ONLINE'
+                  : firestoreOnline === false
+                    ? 'OFFLINE / CHECK CONFIG'
+                    : 'CHECKING...'}
             </p>
           </div>
           <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3.5 space-y-1">
@@ -222,9 +272,9 @@ export function SettingsPage({
         </p>
 
         <div className="space-y-2">
-          <p className="text-[11px] font-mono text-cyan-400">QBite – SVCE Smart Cafe (INC-QB001..INC-QB006)</p>
+          <p className="text-[11px] font-mono text-cyan-400">QBite – SVCE Smart Cafe (INC-QB001..INC-QB008)</p>
           <div className="flex flex-wrap gap-2">
-            {['INC-QB001', 'INC-QB002', 'INC-QB003', 'INC-QB004', 'INC-QB005', 'INC-QB006'].map((id) => (
+            {['INC-QB001', 'INC-QB002', 'INC-QB003', 'INC-QB004', 'INC-QB005', 'INC-QB006', 'INC-QB007', 'INC-QB008'].map((id) => (
               <button
                 key={id}
                 type="button"

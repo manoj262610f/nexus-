@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { ToastMessage } from '../components/Toast';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi } from '../services/api';
 import type {
   ApprovalRecord,
@@ -51,7 +52,7 @@ interface MissionModeViewProps {
 
 const MISSION_STEPS = [
   '1. QBite Context',
-  '2. 6 Services',
+  '2. 9 Services',
   '3. Inject Fault',
   '4. Degraded State',
   '5. Telemetry/Logs',
@@ -73,6 +74,8 @@ const ALL_WALKTHROUGH_IDS = [
   'INC-QB004',
   'INC-QB005',
   'INC-QB006',
+  'INC-QB007',
+  'INC-QB008',
   'INC-1001',
   'INC-1002',
   'INC-1003',
@@ -88,6 +91,7 @@ export function MissionModeView({
   onRefreshShell,
   onToast,
 }: MissionModeViewProps) {
+  const { isDemoMode } = useOperatingMode();
   const defaultId = initialIncidentId || 'INC-QB001';
   const [scenarioId, setScenarioId] = useState(defaultId);
   const [stepIndex, setStepIndex] = useState(0);
@@ -282,7 +286,7 @@ export function MissionModeView({
               </optgroup>
             )}
             <optgroup label="QBite – SVCE Smart Cafe (Primary)">
-              {['INC-QB001', 'INC-QB002', 'INC-QB003', 'INC-QB004', 'INC-QB005', 'INC-QB006'].map((id) => (
+              {['INC-QB001', 'INC-QB002', 'INC-QB003', 'INC-QB004', 'INC-QB005', 'INC-QB006', 'INC-QB007', 'INC-QB008'].map((id) => (
                 <option key={id} value={id}>
                   {id}
                 </option>
@@ -434,7 +438,7 @@ export function MissionModeView({
                 <h2 className="text-xl font-bold text-white">QBite – SVCE Smart Cafe</h2>
                 <p className="text-sm text-slate-300">
                   {enterprise?.businessDescription ||
-                    'QBite is a smart campus cafeteria platform connecting Students, Kitchen Staff, and Administrators across 6 virtual services.'}
+                    'QBite is a smart campus cafeteria platform connecting Students, Kitchen Staff, and Administrators across 9 virtual services.'}
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                   {(enterprise?.businessPersonas || []).map((p) => (
@@ -454,7 +458,7 @@ export function MissionModeView({
 
             {stepIndex === 1 && (
               <>
-                <div className="text-xs font-mono text-cyan-400">STAGE 2 · QBITE VIRTUAL INFRASTRUCTURE (6 SERVICES)</div>
+                <div className="text-xs font-mono text-cyan-400">STAGE 2 · QBITE VIRTUAL INFRASTRUCTURE (9 SERVICES)</div>
                 <h2 className="text-xl font-bold text-white">Live Synthetic Telemetry &amp; Workflows</h2>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   {(enterprise?.services || []).map((svc) => (
@@ -571,23 +575,29 @@ export function MissionModeView({
                   evidence flags, business impact, and ranked root-cause hypotheses.
                 </p>
                 <div className="flex flex-wrap gap-3">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleRunInvestigation(false)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-medium text-white disabled:opacity-50"
-                  >
-                    <Play className="w-3.5 h-3.5" />
-                    <span>{busy ? 'Running...' : 'Run Gemini Investigation'}</span>
-                  </button>
+                  {!isDemoMode && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleRunInvestigation(false)}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-medium text-white disabled:opacity-50"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      <span>{busy ? 'Running...' : 'Run Gemini Investigation'}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() => void handleRunInvestigation(true)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-xs text-slate-200 disabled:opacity-50"
+                    className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-medium disabled:opacity-50 ${
+                      isDemoMode
+                        ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                        : 'border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-slate-200'
+                    }`}
                   >
-                    <Brain className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Run Demo Analyzer</span>
+                    <Brain className="w-3.5 h-3.5" />
+                    <span>{isDemoMode ? (busy ? 'Running...' : 'Run Simulated Investigation') : 'Run Demo Analyzer'}</span>
                   </button>
                 </div>
                 {latestInv && (
@@ -890,7 +900,7 @@ export function MissionModeView({
                       <Activity className="w-3.5 h-3.5" /> Simulation Adapter ({enterprise?.integrationMode === 'SIMULATION' ? 'Active' : 'Standby'})
                     </span>
                     <p className="text-slate-300">
-                      Serves the 6 virtual QBite services, Incident Injection Lab, and safe simulated execution state.
+                      Serves the 9 virtual QBite services, Incident Injection Lab, and safe simulated execution state.
                     </p>
                   </div>
                   <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-1">

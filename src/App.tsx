@@ -10,13 +10,18 @@ import {
   ChevronLeft,
   ChevronRight,
   Cloud,
+  FlaskConical,
   LogIn,
   LogOut,
   Menu,
+  Pause,
   Play,
+  Radio,
+  RotateCcw,
   Search,
   Ticket as TicketIcon,
   X,
+  Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CloudWatchlistDrawer } from './components/CloudWatchlistDrawer';
@@ -24,6 +29,8 @@ import { EntryScreen } from './components/EntryScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MissionModeView } from './components/MissionModeView';
 import { ToastContainer, type ToastMessage } from './components/Toast';
+import { useOperatingMode } from './context/OperatingModeContext';
+import { demoStore } from './demo/demoStore';
 import { useFirebase } from './firebase/FirebaseProvider';
 import { subscribeNexusRealtime } from './firebase/nexusRealtimeService';
 import {
@@ -117,6 +124,7 @@ function readInitialRouteState(): {
 export default function App() {
   const initialRoute = useMemo(() => readInitialRouteState(), []);
   const { user, authReady, metadata, watchlist, clearSyncError, signInWithGoogle, signOutUser } = useFirebase();
+  const { mode, setMode, isDemoMode, simulationRunning, toggleSimulationRunning } = useOperatingMode();
 
   const [entered, setEntered] = useState<boolean>(initialRoute.autoEnter);
   const [operatorName, setOperatorName] = useState<string>(() => {
@@ -200,20 +208,32 @@ export default function App() {
       setTickets(ticketRes.tickets);
       setBackendAuthError(null);
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+      if (isDemoMode) {
+        pushToast('error', 'Failed to refresh demo simulation state', err instanceof Error ? err.message : undefined);
+      } else if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 0 || err.status >= 500)) {
         setBackendAuthError(err.message);
       } else {
-        pushToast('error', 'Failed to refresh platform data', err instanceof Error ? err.message : undefined);
+        pushToast('error', 'Failed to refresh live data', err instanceof Error ? err.message : undefined);
       }
     } finally {
       setLoading(false);
     }
-  }, [pushToast]);
+  }, [isDemoMode, pushToast]);
 
   useEffect(() => {
-    if (!authReady) return;
+    if (!isDemoMode && !authReady) return;
+    setLoading(true);
     void refreshShellData();
-  }, [authReady, user?.uid, refreshShellData]);
+  }, [isDemoMode, mode, authReady, user?.uid, refreshShellData]);
+
+  useEffect(() => {
+    if (!isDemoMode || !entered || !simulationRunning) return;
+    const timer = window.setInterval(() => {
+      demoStore.stepTick();
+      void refreshShellData();
+    }, 4500);
+    return () => window.clearInterval(timer);
+  }, [isDemoMode, entered, simulationRunning, refreshShellData]);
 
   useEffect(() => {
     if (incidents.length === 0) {
@@ -228,7 +248,7 @@ export default function App() {
   }, [incidents, selectedIncidentId]);
 
   useEffect(() => {
-    if (!entered || !authReady || !user || !user.emailVerified) {
+    if (isDemoMode || !entered || !authReady || !user || !user.emailVerified) {
       return;
     }
     let debounceTimer: number | null = null;
@@ -254,7 +274,7 @@ export default function App() {
       }
       unsub();
     };
-  }, [entered, authReady, user, refreshShellData]);
+  }, [isDemoMode, entered, authReady, user, refreshShellData]);
 
   useEffect(() => {
     try {
@@ -568,19 +588,25 @@ export default function App() {
           {!sidebarCollapsed && (
             <>
               <div className="flex items-center justify-between px-1">
-                <span>Firestore DB</span>
-                <span className="font-mono text-cyan-400 truncate max-w-[110px]" title={metadata.firestoreDatabaseId}>
-                  {metadata.firestoreDatabaseId}
+                <span>Operating Mode</span>
+                <span className={`font-mono font-semibold ${isDemoMode ? 'text-cyan-400' : 'text-emerald-400'}`}>
+                  {isDemoMode ? 'DEMO SANDBOX' : 'LIVE STACK'}
                 </span>
               </div>
               <div className="flex items-center justify-between px-1">
-                <span>QBite Live</span>
-                <span className={`font-mono ${enterprise?.realQBiteConnected ? 'text-emerald-400' : 'text-amber-400'}`}>
-                  {enterprise?.realQBiteConnected
-                    ? 'Read-Only Live'
-                    : enterprise?.integrationMode === 'REAL_QBITE'
-                      ? 'Pending Verify'
-                      : 'Sandbox Mode'}
+                <span>{isDemoMode ? 'Datastore' : 'Firestore DB'}</span>
+                <span className="font-mono text-cyan-400 truncate max-w-[110px]" title={metadata.firestoreDatabaseId}>
+                  {isDemoMode ? 'Local Demo Store' : metadata.firestoreDatabaseId}
+                </span>
+              </div>
+              <div className="flex items-center justify-between px-1">
+                <span>QBite Telemetry</span>
+                <span className={`font-mono ${!isDemoMode && enterprise?.realQBiteConnected ? 'text-emerald-400' : 'text-amber-400'}`}>
+                  {isDemoMode
+                    ? '9-Svc Simulation'
+                    : enterprise?.realQBiteConnected
+                      ? 'Read-Only Live'
+                      : 'Not Connected'}
                 </span>
               </div>
             </>
@@ -646,19 +672,42 @@ export default function App() {
             <div className="min-w-0">
               <div className="flex items-center gap-2.5">
                 <h1 className="text-sm sm:text-base font-semibold text-white truncate">{activeNavTitle}</h1>
-                <button
-                  type="button"
-                  onClick={() => handleNavigate('integration')}
-                  className={`hidden sm:inline-flex items-center gap-1.5 text-[11px] font-mono border px-2 py-0.5 rounded ${
-                    enterprise?.realQBiteConnected
-                      ? 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20'
-                      : 'text-amber-300 border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20'
-                  }`}
+                <div
+                  className="hidden sm:inline-flex items-center rounded-lg border border-slate-800 bg-[#070B14] p-0.5 text-[11px] font-mono"
+                  role="group"
+                  aria-label="Operating Mode Switcher"
                 >
-                  {enterprise?.realQBiteConnected
-                    ? `FIRESTORE (${metadata.firestoreDatabaseId}) · QBITE READ-ONLY`
-                    : `FIRESTORE (${metadata.firestoreDatabaseId}) · SANDBOX MODE`}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isDemoMode) {
+                        setMode('DEMO');
+                        pushToast('info', 'Switched to DEMO MODE', 'Isolated QBite 9-service simulation active.');
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors ${
+                      isDemoMode ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-semibold' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <FlaskConical className="w-3 h-3" />
+                    <span>DEMO MODE</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isDemoMode) {
+                        setMode('LIVE');
+                        pushToast('info', 'Switched to LIVE MODE', 'Using real external integrations (if configured).');
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors ${
+                      !isDemoMode ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Radio className="w-3 h-3" />
+                    <span>LIVE MODE</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -728,12 +777,16 @@ export default function App() {
               onClick={() => handleNavigate('health')}
               title="View System Connectivity Diagnostics"
               className={`hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono whitespace-nowrap transition-colors ${
-                geminiConfigured
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:border-emerald-400'
-                  : 'border-amber-500/30 bg-amber-500/10 text-amber-300 hover:border-amber-400'
+                isDemoMode
+                  ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300 hover:border-cyan-400'
+                  : geminiConfigured
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:border-emerald-400'
+                    : 'border-amber-500/30 bg-amber-500/10 text-amber-300 hover:border-amber-400'
               }`}
             >
-              <span>{geminiConfigured ? 'AI: Gemini Ready' : 'AI: Demo Analyzer'}</span>
+              <span>
+                {isDemoMode ? 'AI: Simulated Demo' : geminiConfigured ? 'AI: Gemini Live Ready' : 'AI: Live Offline'}
+              </span>
             </button>
 
             {/* Notifications */}
@@ -843,7 +896,7 @@ export default function App() {
                     </button>
                   ))}
                   <div className="border-t border-slate-800 pt-1 mt-1 space-y-1">
-                    {!user ? (
+                    {!isDemoMode && (!user ? (
                       <button
                         type="button"
                         onClick={() => {
@@ -873,7 +926,7 @@ export default function App() {
                         <LogOut className="w-3.5 h-3.5" />
                         <span>Sign out ({user.email})</span>
                       </button>
-                    )}
+                    ))}
                     <button
                       type="button"
                       onClick={() => {
@@ -941,24 +994,100 @@ export default function App() {
           </div>
         </div>
 
+        {/* Demo Simulation Control Strip */}
+        {isDemoMode && (
+          <div className="border-b border-cyan-500/20 bg-[#0A1426] px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-cyan-500/40 bg-cyan-500/10 font-mono text-[11px] font-semibold text-cyan-300">
+                <FlaskConical className="w-3 h-3" />
+                DEMO MODE · SIMULATED TELEMETRY
+              </span>
+              <span className="text-[11px] text-slate-300 hidden md:inline">
+                Active Scenario:{' '}
+                <strong className="text-white font-medium">
+                  {demoStore.getState().activeScenarioName || enterprise?.environmentMode || 'QBite Simulation'}
+                </strong>{' '}
+                · Tick #{demoStore.getState().tickCount}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleSimulationRunning}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium transition-colors ${
+                  simulationRunning
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+                    : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
+                }`}
+              >
+                {simulationRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                <span>{simulationRunning ? 'Pause Simulation' : 'Resume Simulation'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await nexusApi.injectQBiteScenario('INC-QB001', operatorName);
+                  pushToast('warning', 'Injected Simulated Incident', res.message);
+                  await refreshShellData();
+                  if (res.incident) setSelectedIncidentId(res.incident.id);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-[11px] font-medium text-rose-200 transition-colors"
+              >
+                <Zap className="w-3 h-3" />
+                <span>Inject Incident</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await nexusApi.resetDemoData(operatorName);
+                  pushToast('success', 'Demo Sandbox Reset', res.message);
+                  setSelectedIncidentId(null);
+                  setSelectedTicketId(null);
+                  await refreshShellData();
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-700 bg-[#070B14] hover:border-slate-500 text-[11px] font-medium text-slate-200 transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset Demo Data</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Active Viewport */}
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
-          {backendAuthError && (
+          {!isDemoMode && backendAuthError && (
             <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
               <div className="text-amber-200 space-y-0.5">
-                <p className="font-semibold text-amber-100">Cloud Firestore Operator Authorization Required</p>
+                <p className="font-semibold text-amber-100">LIVE MODE Disconnected — External Integration Not Connected</p>
                 <p className="text-amber-200/80">{backendAuthError}</p>
               </div>
-              {!user && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => void signInWithGoogle()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-medium shrink-0"
+                  onClick={() => {
+                    setMode('DEMO');
+                    pushToast('info', 'Switched to DEMO MODE', 'Local QBite simulation restored cleanly.');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 font-medium"
                 >
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span>Sign in with Google</span>
+                  <FlaskConical className="w-3.5 h-3.5" />
+                  <span>Use Demo Mode</span>
                 </button>
-              )}
+                {!user && (
+                  <button
+                    type="button"
+                    onClick={() => void signInWithGoogle()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-medium"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Sign in with Google</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
           <ErrorBoundary

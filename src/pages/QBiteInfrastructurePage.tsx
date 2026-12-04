@@ -218,9 +218,21 @@ export function QBiteInfrastructurePage({ enterprise, onNavigate }: QBiteInfrast
 
                 <p className="text-xs text-slate-400 leading-relaxed">{svc.description}</p>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-lg border border-slate-800 bg-[#070B14] p-3 text-xs">
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 rounded-lg border border-slate-800 bg-[#070B14] p-3 text-xs">
                   <div>
-                    <span className="text-[10px] text-slate-500 block">Response</span>
+                    <span className="text-[10px] text-slate-500 block">CPU %</span>
+                    <span className={`font-mono tabular-nums font-semibold ${svc.metrics.cpuPercent > 80 ? 'text-rose-400' : 'text-slate-100'}`}>
+                      {svc.metrics.cpuPercent}%
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 block">Memory %</span>
+                    <span className={`font-mono tabular-nums font-semibold ${svc.metrics.memoryPercent > 80 ? 'text-amber-400' : 'text-slate-100'}`}>
+                      {svc.metrics.memoryPercent}%
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 block">API Latency</span>
                     <span
                       className={`font-mono tabular-nums font-semibold ${
                         svc.responseTimeMs > 1000 ? 'text-rose-400' : svc.responseTimeMs > 400 ? 'text-amber-400' : 'text-slate-100'
@@ -228,6 +240,10 @@ export function QBiteInfrastructurePage({ enterprise, onNavigate }: QBiteInfrast
                     >
                       {svc.responseTimeMs}ms
                     </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 block">Throughput</span>
+                    <span className="font-mono tabular-nums text-cyan-300">{svc.metrics.throughputRpm ?? Math.round(svc.requestCount / 10)} rpm</span>
                   </div>
                   <div>
                     <span className="text-[10px] text-slate-500 block">Error Rate</span>
@@ -240,12 +256,36 @@ export function QBiteInfrastructurePage({ enterprise, onNavigate }: QBiteInfrast
                     </span>
                   </div>
                   <div>
-                    <span className="text-[10px] text-slate-500 block">Requests</span>
-                    <span className="font-mono tabular-nums text-slate-200">{svc.requestCount.toLocaleString()}</span>
+                    <span className="text-[10px] text-slate-500 block">DB Reads/s</span>
+                    <span className="font-mono tabular-nums text-slate-200">{svc.metrics.dbReadsPerSec ?? 0}/s</span>
                   </div>
                   <div>
-                    <span className="text-[10px] text-slate-500 block">Logs</span>
-                    <span className="font-mono tabular-nums text-cyan-300">{svc.associatedLogCount} lines</span>
+                    <span className="text-[10px] text-slate-500 block">DB Writes/s</span>
+                    <span className="font-mono tabular-nums text-slate-200">{svc.metrics.dbWritesPerSec ?? 0}/s</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 block">Active Users</span>
+                    <span className="font-mono tabular-nums text-slate-200">{svc.metrics.activeUsers ?? 0}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 block">Active Orders</span>
+                    <span className="font-mono tabular-nums text-slate-200">{svc.metrics.activeOrders ?? 0}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 block">Queue Time</span>
+                    <span className="font-mono tabular-nums text-slate-200">{svc.metrics.queueProcessingTimeMs ?? 20}ms</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 block">Availability</span>
+                    <span className={`font-mono tabular-nums font-semibold ${(svc.metrics.availabilityPercent ?? 99.9) < 95 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                      {svc.metrics.availabilityPercent ?? 99.9}%
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-500 block">Failed Reqs</span>
+                    <span className={`font-mono tabular-nums font-semibold ${(svc.metrics.failedRequests ?? 0) > 10 ? 'text-rose-400' : 'text-slate-300'}`}>
+                      {svc.metrics.failedRequests ?? 0}
+                    </span>
                   </div>
                 </div>
 

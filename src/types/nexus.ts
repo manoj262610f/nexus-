@@ -415,6 +415,14 @@ export interface VirtualService {
     poolUsage: string;
     paymentConnectivity: string;
     note: string;
+    throughputRpm?: number;
+    dbReadsPerSec?: number;
+    dbWritesPerSec?: number;
+    activeUsers?: number;
+    activeOrders?: number;
+    queueProcessingTimeMs?: number;
+    availabilityPercent?: number;
+    failedRequests?: number;
   };
   upstreamIds: string[];
   downstreamIds: string[];
@@ -841,7 +849,10 @@ export interface AITriageResult {
   severity: IncidentSeverity;
   priority: TicketPriority;
   affectedService: string;
+  affectedServices?: string[];
   businessImpact: string;
+  slaTarget?: string;
+  slaUrgency?: 'BREACH_IMMINENT' | 'HIGH_URGENCY' | 'STANDARD' | 'LOW_PRIORITY';
   confidenceScore: number;
   evidenceSummary: string;
   recommendedNextAction: string;
@@ -906,4 +917,32 @@ export interface QBiteOperationalEventRecord {
   simulated: false;
 }
 
+export type OperatingMode = 'DEMO' | 'LIVE';
 
+export type DemoScenarioKey =
+  | 'ORDER_WRITE_FAILURE'
+  | 'ORDER_STATUS_STALL'
+  | 'KITCHEN_QUEUE_LAG'
+  | 'MENU_SYNC_MISMATCH'
+  | 'NOTIFICATION_DELIVERY_FAILURE'
+  | 'CLIENT_RUNTIME_ERROR'
+  | 'SERVICE_LATENCY_SPIKE';
+
+export interface TelemetryTimePoint {
+  timestamp: string;
+  label: string;
+  healthScore: number;
+  avgLatencyMs: number;
+  errorRatePercent: number;
+  throughputRpm: number;
+  activeOrders: number;
+  incidentCount: number;
+}
+
+export interface DemoSimulationStatus {
+  mode: OperatingMode;
+  running: boolean;
+  tickCount: number;
+  lastTickAt: string;
+  activeScenarioName: string | null;
+}

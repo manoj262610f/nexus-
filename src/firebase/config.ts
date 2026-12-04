@@ -5,8 +5,10 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
+const viteEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
+
 export const NEXUS_FIRESTORE_DATABASE_ID =
-  import.meta.env.VITE_NEXUS_FIREBASE_DATABASE_ID || 'ai-studio-nexus';
+  viteEnv?.VITE_NEXUS_FIREBASE_DATABASE_ID || firebaseConfig.firestoreDatabaseId || 'ai-studio-nexus';
 
 export const db = getFirestore(app, NEXUS_FIRESTORE_DATABASE_ID);
 export const auth = getAuth(app);
@@ -31,5 +33,3 @@ export async function testConnection(): Promise<boolean> {
     return true;
   }
 }
-
-void testConnection();

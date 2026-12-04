@@ -69,11 +69,14 @@ const STATUSES: IncidentStatus[] = [
 ];
 const KNOWN_SERVICES = [
   'student-portal',
-  'order-api',
   'kitchen-portal',
-  'firebase-database',
-  'notification-service',
   'admin-portal',
+  'auth-service',
+  'order-api',
+  'menu-api',
+  'notification-service',
+  'firebase-database',
+  'background-worker',
   'checkout-web',
   'billing-worker-02',
   'orders-db',

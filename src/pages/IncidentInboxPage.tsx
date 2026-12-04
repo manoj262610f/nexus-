@@ -20,6 +20,7 @@ import type {
   Incident,
   IncidentCategory,
   IncidentSeverity,
+  IncidentStatus,
   TicketPriority,
 } from '../types/nexus';
 import {
@@ -39,6 +40,7 @@ interface IncidentInboxPageProps {
 }
 
 type InboxFilterTab = 'ALL' | 'ALERTS' | 'OPEN_TICKETS' | 'CRITICAL' | 'ASSIGNED' | 'RESOLVED';
+type InboxSortBy = 'NEWEST' | 'SEVERITY' | 'STATUS';
 
 const QBITE_TEAMS = [
   'Data & Persistence SRE',
@@ -47,15 +49,20 @@ const QBITE_TEAMS = [
   'Kitchen Ops Engineering',
   'Cafeteria Messaging SRE',
   'Cafeteria Admin Platform',
+  'Campus Auth & Identity SRE',
+  'Queue & Worker SRE',
 ];
 
 const QBITE_SERVICES = [
   'student-portal',
-  'order-api',
   'kitchen-portal',
-  'firebase-database',
-  'notification-service',
   'admin-portal',
+  'auth-service',
+  'order-api',
+  'menu-api',
+  'notification-service',
+  'firebase-database',
+  'background-worker',
 ];
 
 const ALERT_PRESETS: {
@@ -140,6 +147,8 @@ export function IncidentInboxPage({ operatorName, onNavigate, onToast, onDataCha
   const [tickets, setTickets] = useState<ITTicket[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeFilter, setActiveFilter] = useState<InboxFilterTab>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | IncidentStatus>('ALL');
+  const [sortBy, setSortBy] = useState<InboxSortBy>('NEWEST');
   const [search, setSearch] = useState('');
 
   const [createTicketOpen, setCreateTicketOpen] = useState(false);
@@ -188,9 +197,11 @@ export function IncidentInboxPage({ operatorName, onNavigate, onToast, onDataCha
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return incidents
+    const sevWeight: Record<IncidentSeverity, number> = { CRITICAL: 4, HIGH: 3, MEDIUM: 2, LOW: 1 };
+    const filtered = incidents
       .map((inc) => ({ incident: inc, ticket: ticketByIncident.get(inc.id) ?? null }))
       .filter(({ incident, ticket }) => {
+        if (statusFilter !== 'ALL' && incident.status !== statusFilter) return false;
         if (q) {
           const hit =
             incident.id.toLowerCase().includes(q) ||
@@ -219,7 +230,13 @@ export function IncidentInboxPage({ operatorName, onNavigate, onToast, onDataCha
             return true;
         }
       });
-  }, [incidents, ticketByIncident, activeFilter, search]);
+
+    return filtered.sort((a, b) => {
+      if (sortBy === 'SEVERITY') return sevWeight[b.incident.severity] - sevWeight[a.incident.severity];
+      if (sortBy === 'STATUS') return a.incident.status.localeCompare(b.incident.status);
+      return b.incident.createdAt.localeCompare(a.incident.createdAt);
+    });
+  }, [incidents, ticketByIncident, activeFilter, statusFilter, sortBy, search]);
 
   const counts = useMemo(() => {
     return {
@@ -325,6 +342,24 @@ export function IncidentInboxPage({ operatorName, onNavigate, onToast, onDataCha
       onDataChanged();
     } catch (err) {
       onToast('error', 'AI Triage Failed', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleUpdateIncidentStatus = async (incidentId: string, nextStatus: IncidentStatus) => {
+    setBusyId(`INC-${incidentId}`);
+    try {
+      const { incident: updated } = await nexusApi.updateIncident(incidentId, {
+        status: nextStatus,
+        actor: operatorName,
+      });
+      onToast('info', `Updated ${incidentId} -> ${nextStatus}`);
+      setDetailTarget((prev) => (prev && prev.incident.id === incidentId ? { ...prev, incident: updated } : prev));
+      await loadInbox();
+      onDataChanged();
+    } catch (err) {
+      onToast('error', 'Failed to update incident status', err instanceof Error ? err.message : undefined);
     } finally {
       setBusyId(null);
     }
@@ -621,8 +656,8 @@ export function IncidentInboxPage({ operatorName, onNavigate, onToast, onDataCha
         </form>
       )}
 
-      {/* Filter Tabs + Search */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+      {/* Filter Tabs + Status Filter + Sort + Search */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {filterButtons.map((tab) => {
             const active = activeFilter === tab.id;
@@ -644,15 +679,40 @@ export function IncidentInboxPage({ operatorName, onNavigate, onToast, onDataCha
           })}
         </div>
 
-        <div className="relative w-full md:w-72">
-          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter by ID, service, ticket..."
-            className="w-full rounded-lg border border-slate-800 bg-[#0B1220] pl-9 pr-3 py-1.5 text-xs text-slate-100 placeholder-slate-500"
-          />
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <select
+            aria-label="Filter by incident status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'ALL' | IncidentStatus)}
+            className="rounded-lg border border-slate-800 bg-[#0B1220] px-2.5 py-1.5 text-slate-200"
+          >
+            <option value="ALL">Status: All</option>
+            <option value="OPEN">OPEN</option>
+            <option value="INVESTIGATING">INVESTIGATING</option>
+            <option value="AWAITING_APPROVAL">AWAITING_APPROVAL</option>
+            <option value="RESOLVED">RESOLVED</option>
+            <option value="FAILED">FAILED</option>
+          </select>
+          <select
+            aria-label="Sort inbox items"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as InboxSortBy)}
+            className="rounded-lg border border-slate-800 bg-[#0B1220] px-2.5 py-1.5 text-slate-200"
+          >
+            <option value="NEWEST">Sort: Newest</option>
+            <option value="SEVERITY">Sort: Severity</option>
+            <option value="STATUS">Sort: Status</option>
+          </select>
+          <div className="relative w-full sm:w-64">
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter by ID, service, ticket..."
+              className="w-full rounded-lg border border-slate-800 bg-[#0B1220] pl-9 pr-3 py-1.5 text-xs text-slate-100 placeholder-slate-500"
+            />
+          </div>
         </div>
       </div>
 
@@ -828,14 +888,50 @@ export function IncidentInboxPage({ operatorName, onNavigate, onToast, onDataCha
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block">Ticket Status</span>
-                <span className={detailTarget.ticket ? ticketStatusTextClass(detailTarget.ticket.status) : 'text-slate-300'}>
-                  {detailTarget.ticket ? ticketStatusLabel(detailTarget.ticket.status) : statusLabel(detailTarget.incident.status)}
+                <span className="text-slate-500 block">Incident Status</span>
+                <select
+                  aria-label="Update incident status"
+                  value={detailTarget.incident.status}
+                  disabled={busyId === `INC-${detailTarget.incident.id}`}
+                  onChange={(e) => void handleUpdateIncidentStatus(detailTarget.incident.id, e.target.value as IncidentStatus)}
+                  className="mt-0.5 rounded border border-slate-700 bg-[#0B1220] px-2 py-0.5 font-mono text-[11px] text-slate-200"
+                >
+                  {(['OPEN', 'INVESTIGATING', 'AWAITING_APPROVAL', 'RESOLVED', 'FAILED'] as const).map((st) => (
+                    <option key={st} value={st}>
+                      {st}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Runbook &amp; SLA</span>
+                <span className="font-mono text-violet-300 block">
+                  {detailTarget.ticket?.selectedRunbookId || 'Unmatched'} ·{' '}
+                  {detailTarget.incident.severity === 'CRITICAL'
+                    ? '15m SLA'
+                    : detailTarget.incident.severity === 'HIGH'
+                      ? '30m SLA'
+                      : '2h SLA'}
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3 space-y-1.5">
+              <div>
+                <span className="text-amber-300 font-semibold">Business Impact: </span>
+                <span className="text-slate-300">
+                  {detailTarget.incident.affectedService === 'firebase-database' || detailTarget.incident.affectedService === 'order-api'
+                    ? 'Direct impact on student cafeteria order placement & live status updates at SVCE Smart Cafe.'
+                    : `Operational disruption impacting QBite ${detailTarget.incident.affectedService} workflows.`}
                 </span>
               </div>
               <div>
-                <span className="text-slate-500 block">Runbook</span>
-                <span className="font-mono text-violet-300">{detailTarget.ticket?.selectedRunbookId || 'Unmatched'}</span>
+                <span className="text-cyan-300 font-semibold">Recommended Next Action: </span>
+                <span className="text-slate-200">
+                  {detailTarget.ticket?.selectedRunbookName
+                    ? `Run AI Investigation and queue approved recovery plan via ${detailTarget.ticket.selectedRunbookName}.`
+                    : 'Execute AI Triage & 9-Stage Investigation to verify root cause and match an approved recovery runbook.'}
+                </span>
               </div>
             </div>
 

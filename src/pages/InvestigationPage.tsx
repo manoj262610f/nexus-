@@ -14,6 +14,7 @@ import {
 import { useEffect, useState } from 'react';
 import { CopilotPanel } from '../components/CopilotPanel';
 import { DependencyTopology } from '../components/DependencyTopology';
+import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi } from '../services/api';
 import type {
   Incident,
@@ -54,6 +55,7 @@ export function InvestigationPage({
   onToast,
   onDataChanged,
 }: InvestigationPageProps) {
+  const { isDemoMode } = useOperatingMode();
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [activeIncident, setActiveIncident] = useState<Incident | null>(null);
   const [investigations, setInvestigations] = useState<InvestigationRecord[]>([]);
@@ -84,7 +86,7 @@ export function InvestigationPage({
         }
       })
       .catch((err) => onToast('error', 'Failed to load incidents', err instanceof Error ? err.message : undefined));
-  }, []);
+  }, [isDemoMode]);
 
   const loadAnalysis = async (id: string, preserveAlerts = false) => {
     const cleanId = id.trim();
@@ -161,10 +163,10 @@ export function InvestigationPage({
       }
 
       onToast(
-        validRecord.provider === 'GEMINI' ? 'success' : 'warning',
+        validRecord.provider === 'GEMINI' ? 'success' : isDemoMode ? 'info' : 'warning',
         validRecord.provider === 'GEMINI'
           ? `Gemini Investigation Complete (${targetId})`
-          : `Demo Analyzer Complete (${targetId})`,
+          : `Simulated Investigation Complete (${targetId})`,
         res.warning || `Primary hypothesis: ${validRecord.report.primaryRootCause}`
       );
 
@@ -287,12 +289,20 @@ export function InvestigationPage({
 
           <button
             type="button"
-            onClick={() => void handleInvestigate(false)}
+            onClick={() => void handleInvestigate(isDemoMode)}
             disabled={investigating || !targetId}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white transition-colors disabled:opacity-50 whitespace-nowrap"
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium text-white transition-colors disabled:opacity-50 whitespace-nowrap ${
+              isDemoMode ? 'bg-amber-600 hover:bg-amber-500' : 'bg-blue-600 hover:bg-blue-500'
+            }`}
           >
             <Play className="w-3.5 h-3.5" />
-            <span>{investigating ? 'Investigating...' : 'Run Gemini Investigation'}</span>
+            <span>
+              {investigating
+                ? 'Investigating...'
+                : isDemoMode
+                  ? 'Run Simulated Investigation'
+                  : 'Run Gemini Investigation'}
+            </span>
           </button>
         </div>
       </div>
@@ -444,22 +454,29 @@ export function InvestigationPage({
             9 structured stages.
           </p>
           <div className="pt-2 flex flex-wrap items-center justify-center gap-2.5">
-            <button
-              type="button"
-              disabled={investigating || !targetId}
-              onClick={() => void handleInvestigate(false)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white disabled:opacity-50"
-            >
-              <Play className="w-3.5 h-3.5" />
-              <span>Run Gemini Investigation</span>
-            </button>
+            {!isDemoMode && (
+              <button
+                type="button"
+                disabled={investigating || !targetId}
+                onClick={() => void handleInvestigate(false)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white disabled:opacity-50"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>Run Gemini Investigation</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={investigating || !targetId}
               onClick={() => void handleInvestigate(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-xs font-medium text-slate-200 disabled:opacity-50"
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-medium disabled:opacity-50 ${
+                isDemoMode
+                  ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                  : 'border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-slate-200'
+              }`}
             >
-              <span>Run Demo Analyzer</span>
+              <Play className="w-3.5 h-3.5" />
+              <span>{isDemoMode ? 'Run Simulated Investigation (Offline)' : 'Run Demo Analyzer'}</span>
             </button>
           </div>
         </div>

@@ -1,7 +1,29 @@
 import { Activity, AlertTriangle, CheckCircle2, Play, RefreshCw, Server, Terminal, Zap } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { useOperatingMode } from '../context/OperatingModeContext';
+import { demoProvider } from '../demo/demoProvider';
 import { nexusApi } from '../services/api';
-import type { EnterpriseSnapshot, SimulatedFaultResult, SimulatedFaultType, SimulationEnvironmentMode } from '../types/nexus';
+import type {
+  EnterpriseSnapshot,
+  Incident,
+  SimulatedFaultResult,
+  SimulatedFaultType,
+  SimulationEnvironmentMode,
+  TelemetryTimePoint,
+} from '../types/nexus';
 import type { NavTab } from '../types/nav';
 import {
   environmentModeLabel,
@@ -20,7 +42,7 @@ interface LiveOperationsPageProps {
 }
 
 const MODES: { id: SimulationEnvironmentMode; title: string; detail: string }[] = [
-  { id: 'NORMAL', title: 'NORMAL', detail: 'All 6 QBite virtual services operating within nominal simulated baseline.' },
+  { id: 'NORMAL', title: 'NORMAL', detail: 'All 9 QBite virtual services operating within nominal simulated baseline.' },
   { id: 'INCIDENT', title: 'INCIDENT', detail: 'Active synthetic outage & degradation states reflected from incidents.' },
   { id: 'RECOVERED', title: 'RECOVERED', detail: 'Simulated post-remediation healthy state across QBite – SVCE Smart Cafe.' },
 ];
@@ -32,11 +54,46 @@ export function LiveOperationsPage({
   onNavigate,
   onToast,
 }: LiveOperationsPageProps) {
+  const { isDemoMode } = useOperatingMode();
   const [switching, setSwitching] = useState(false);
   const [faultType, setFaultType] = useState<SimulatedFaultType>('LATENCY_SPIKE');
   const [targetService, setTargetService] = useState<string>('order-api');
   const [injectingFault, setInjectingFault] = useState(false);
   const [lastFault, setLastFault] = useState<SimulatedFaultResult | null>(null);
+  const [incidents, setIncidents] = useState<Incident[]>([]);
+
+  useEffect(() => {
+    nexusApi
+      .listIncidents()
+      .then((res) => setIncidents(res.incidents))
+      .catch(() => setIncidents([]));
+  }, [enterprise, isDemoMode]);
+
+  const timeSeries: TelemetryTimePoint[] = useMemo(() => {
+    if (isDemoMode) {
+      return demoProvider.getTimeSeries();
+    }
+    if (!enterprise) return [];
+    const services = enterprise.services;
+    const total = services.length || 1;
+    const unhealthy = services.filter((s) => s.healthStatus === 'UNHEALTHY').length;
+    const degraded = services.filter((s) => s.healthStatus === 'DEGRADED').length;
+    const score = Math.max(0, Math.round(100 - ((unhealthy * 18 + degraded * 9) / total) * 10));
+    const avgLatency = Math.round(services.reduce((acc, s) => acc + s.responseTimeMs, 0) / total);
+    const errRate = Number((services.reduce((acc, s) => acc + s.errorRatePercent, 0) / total).toFixed(2));
+    return [
+      {
+        timestamp: new Date().toISOString(),
+        label: 'Now',
+        healthScore: score,
+        avgLatencyMs: avgLatency,
+        errorRatePercent: errRate,
+        throughputRpm: services.reduce((acc, s) => acc + (s.metrics.throughputRpm ?? 0), 0),
+        activeOrders: services[0]?.metrics.activeOrders ?? 0,
+        incidentCount: incidents.filter((i) => i.status !== 'RESOLVED' && i.status !== 'CLOSED').length,
+      },
+    ];
+  }, [isDemoMode, enterprise, incidents]);
 
   if (!enterprise) {
     return (
@@ -45,6 +102,50 @@ export function LiveOperationsPage({
       </div>
     );
   }
+
+  const totalServices = enterprise.services.length;
+  const healthyServices = enterprise.services.filter((s) => s.healthStatus === 'HEALTHY').length;
+  const degradedServices = enterprise.services.filter((s) => s.healthStatus === 'DEGRADED').length;
+  const criticalServices = enterprise.services.filter((s) => s.healthStatus === 'UNHEALTHY').length;
+  const overallHealthScore =
+    totalServices > 0
+      ? Math.max(
+          0,
+          Math.min(
+            100,
+            Math.round(
+              enterprise.services.reduce(
+                (acc, s) => acc + (s.metrics.availabilityPercent ?? (s.healthStatus === 'HEALTHY' ? 99.9 : s.healthStatus === 'DEGRADED' ? 92 : 68)),
+                0
+              ) / totalServices
+            )
+          )
+        )
+      : 100;
+  const avgLatencyMs =
+    totalServices > 0
+      ? Math.round(enterprise.services.reduce((acc, s) => acc + s.responseTimeMs, 0) / totalServices)
+      : 0;
+  const avgErrorRate =
+    totalServices > 0
+      ? Number((enterprise.services.reduce((acc, s) => acc + s.errorRatePercent, 0) / totalServices).toFixed(2))
+      : 0;
+  const totalThroughputRpm = enterprise.services.reduce(
+    (acc, s) => acc + (s.metrics.throughputRpm ?? Math.round(s.requestCount / 10)),
+    0
+  );
+  const totalDbReads = enterprise.services.reduce((acc, s) => acc + (s.metrics.dbReadsPerSec ?? 0), 0);
+  const totalDbWrites = enterprise.services.reduce((acc, s) => acc + (s.metrics.dbWritesPerSec ?? 0), 0);
+  const activeOrders = Math.max(...enterprise.services.map((s) => s.metrics.activeOrders ?? 0), 0);
+  const openIncidentsCount = incidents.filter((i) => i.status !== 'RESOLVED' && i.status !== 'CLOSED').length;
+
+  const serviceChartData = enterprise.services.map((s) => ({
+    name: s.id.replace('-service', '').replace('-portal', '').replace('firebase-', ''),
+    availability: s.metrics.availabilityPercent ?? (s.healthStatus === 'HEALTHY' ? 99.9 : s.healthStatus === 'DEGRADED' ? 93 : 65),
+    cpu: s.metrics.cpuPercent,
+    errorRate: s.errorRatePercent,
+    latency: s.responseTimeMs,
+  }));
 
   const handleModeSwitch = async (mode: SimulationEnvironmentMode) => {
     setSwitching(true);
@@ -84,7 +185,7 @@ export function LiveOperationsPage({
         <div className="space-y-1">
           <div className="flex items-center gap-2 text-xs font-mono text-cyan-400">
             <Activity className="w-3.5 h-3.5" />
-            <span>{enterprise.companyName.toUpperCase()} LIVE OPERATIONS · SYNTHETIC TELEMETRY</span>
+            <span>{enterprise.companyName.toUpperCase()} LIVE OPERATIONS · {isDemoMode ? 'SIMULATED TELEMETRY' : 'LIVE TELEMETRY'}</span>
           </div>
           <h2 className="text-lg font-semibold text-white">
             Simulated Enterprise Health &amp; Telemetry Stream
@@ -130,12 +231,161 @@ export function LiveOperationsPage({
         </div>
       </div>
 
+      {/* Summary KPI Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-3 text-xs">
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-3.5">
+          <span className="text-slate-400 block">Health Score</span>
+          <span className={`text-xl font-bold font-mono tabular-nums mt-1 block ${overallHealthScore >= 90 ? 'text-emerald-400' : overallHealthScore >= 75 ? 'text-amber-300' : 'text-rose-400'}`}>
+            {overallHealthScore}%
+          </span>
+        </div>
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-3.5">
+          <span className="text-slate-400 block">QBite Services</span>
+          <span className="text-xl font-bold font-mono tabular-nums text-white mt-1 block">
+            {totalServices} <span className="text-xs font-normal text-emerald-400">({healthyServices} ok)</span>
+          </span>
+        </div>
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-3.5">
+          <span className="text-slate-400 block">Degraded / Crit</span>
+          <span className="text-xl font-bold font-mono tabular-nums mt-1 block">
+            <span className={degradedServices > 0 ? 'text-amber-300' : 'text-slate-400'}>{degradedServices}</span>
+            <span className="text-slate-600 mx-1">/</span>
+            <span className={criticalServices > 0 ? 'text-rose-400' : 'text-slate-400'}>{criticalServices}</span>
+          </span>
+        </div>
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-3.5">
+          <span className="text-slate-400 block">Open Incidents</span>
+          <span className={`text-xl font-bold font-mono tabular-nums mt-1 block ${openIncidentsCount > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+            {openIncidentsCount}
+          </span>
+        </div>
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-3.5">
+          <span className="text-slate-400 block">Avg Latency</span>
+          <span className={`text-xl font-bold font-mono tabular-nums mt-1 block ${avgLatencyMs > 600 ? 'text-amber-300' : 'text-cyan-300'}`}>
+            {avgLatencyMs}ms
+          </span>
+        </div>
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-3.5">
+          <span className="text-slate-400 block">Avg Error Rate</span>
+          <span className={`text-xl font-bold font-mono tabular-nums mt-1 block ${avgErrorRate > 3 ? 'text-rose-400' : 'text-emerald-400'}`}>
+            {avgErrorRate}%
+          </span>
+        </div>
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-3.5">
+          <span className="text-slate-400 block">Throughput</span>
+          <span className="text-xl font-bold font-mono tabular-nums text-white mt-1 block">
+            {totalThroughputRpm}<span className="text-[11px] font-normal text-slate-400"> rpm</span>
+          </span>
+        </div>
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-3.5">
+          <span className="text-slate-400 block">Orders · DB R/W</span>
+          <span className="text-sm font-bold font-mono tabular-nums text-cyan-300 mt-1.5 block">
+            {activeOrders} ord · {totalDbReads}/{totalDbWrites}
+          </span>
+        </div>
+      </div>
+
+      {/* 6 Dynamic Live Telemetry Charts */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-4">
+          <h3 className="text-xs font-semibold text-white mb-2">1. Health Score Over Time (%)</h3>
+          <div className="h-44 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={timeSeries}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+                <XAxis dataKey="label" stroke="#64748B" fontSize={10} />
+                <YAxis stroke="#64748B" fontSize={10} domain={[0, 100]} />
+                <Tooltip contentStyle={{ backgroundColor: '#070B14', borderColor: '#334155', fontSize: 11 }} />
+                <Area type="monotone" dataKey="healthScore" name="Health %" stroke="#10B981" fill="#10B981" fillOpacity={0.2} />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-4">
+          <h3 className="text-xs font-semibold text-white mb-2">2. API Latency Over Time (ms)</h3>
+          <div className="h-44 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={timeSeries}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+                <XAxis dataKey="label" stroke="#64748B" fontSize={10} />
+                <YAxis stroke="#64748B" fontSize={10} />
+                <Tooltip contentStyle={{ backgroundColor: '#070B14', borderColor: '#334155', fontSize: 11 }} />
+                <Line type="monotone" dataKey="avgLatencyMs" name="Latency ms" stroke="#06B6D4" strokeWidth={2} dot={false} />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-4">
+          <h3 className="text-xs font-semibold text-white mb-2">3. Error Rate Over Time (%)</h3>
+          <div className="h-44 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={timeSeries}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+                <XAxis dataKey="label" stroke="#64748B" fontSize={10} />
+                <YAxis stroke="#64748B" fontSize={10} />
+                <Tooltip contentStyle={{ backgroundColor: '#070B14', borderColor: '#334155', fontSize: 11 }} />
+                <Area type="monotone" dataKey="errorRatePercent" name="Error %" stroke="#F43F5E" fill="#F43F5E" fillOpacity={0.2} />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-4">
+          <h3 className="text-xs font-semibold text-white mb-2">4. Incident Frequency &amp; Active Orders</h3>
+          <div className="h-44 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={timeSeries}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+                <XAxis dataKey="label" stroke="#64748B" fontSize={10} />
+                <YAxis stroke="#64748B" fontSize={10} allowDecimals={false} />
+                <Tooltip contentStyle={{ backgroundColor: '#070B14', borderColor: '#334155', fontSize: 11 }} />
+                <Bar dataKey="incidentCount" name="Open Incidents" fill="#F59E0B" radius={[3, 3, 0, 0]} />
+                <Bar dataKey="activeOrders" name="Active Orders" fill="#3B82F6" radius={[3, 3, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-4">
+          <h3 className="text-xs font-semibold text-white mb-2">5. Service Availability by Service (%)</h3>
+          <div className="h-44 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={serviceChartData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+                <XAxis dataKey="name" stroke="#64748B" fontSize={9} />
+                <YAxis stroke="#64748B" fontSize={10} domain={[0, 100]} />
+                <Tooltip contentStyle={{ backgroundColor: '#070B14', borderColor: '#334155', fontSize: 11 }} />
+                <Bar dataKey="availability" name="Availability %" fill="#10B981" radius={[3, 3, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-4">
+          <h3 className="text-xs font-semibold text-white mb-2">6. Service CPU % &amp; Error Rate Comparison</h3>
+          <div className="h-44 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={serviceChartData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
+                <XAxis dataKey="name" stroke="#64748B" fontSize={9} />
+                <YAxis stroke="#64748B" fontSize={10} />
+                <Tooltip contentStyle={{ backgroundColor: '#070B14', borderColor: '#334155', fontSize: 11 }} />
+                <Bar dataKey="cpu" name="CPU %" fill="#8B5CF6" radius={[3, 3, 0, 0]} />
+                <Bar dataKey="errorRate" name="Error %" fill="#F43F5E" radius={[3, 3, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      </div>
+
       {/* Quick Correlated Fault Simulator */}
       <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
         <div>
           <span className="font-mono text-amber-300 block">LIVE TELEMETRY FAULT INJECTION (SIMULATED)</span>
           <span className="text-slate-400">
-            Inject a synthetic failure into any QBite virtual service and inspect live correlated logs &amp; ticket intake.
+            Inject a synthetic failure into any of the {totalServices} QBite virtual services and inspect live charts &amp; ticket intake.
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -183,7 +433,7 @@ export function LiveOperationsPage({
         </div>
       </div>
 
-      {/* 6 Virtual Services Matrix */}
+      {/* 9 Virtual Services Matrix */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         {enterprise.services.map((svc) => (
           <div key={svc.id} className={`rounded-xl border p-5 space-y-4 ${serviceHealthBorderClass(svc.healthStatus)}`}>

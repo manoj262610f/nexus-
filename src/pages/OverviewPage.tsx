@@ -288,7 +288,7 @@ export function OverviewPage({
         </div>
       </div>
 
-      {/* B. Infrastructure Status Strip (6 QBite Virtual Services) */}
+      {/* B. Infrastructure Status Strip (QBite Virtual Services) */}
       {services.length > 0 && (
         <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -335,7 +335,7 @@ export function OverviewPage({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2.5">
+          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2.5">
             {services.map((svc) => (
               <button
                 key={svc.id}
@@ -415,7 +415,7 @@ export function OverviewPage({
           <div>
             <span className="text-slate-400 block">Healthy QBite Services</span>
             <span className="font-mono text-lg font-semibold text-emerald-400 tabular-nums mt-0.5 block">
-              {healthyServicesCount} / {services.length || 6}
+              {healthyServicesCount} / {services.length || 9}
             </span>
             <span className="text-[11px] text-slate-500">Inspect QBite Infrastructure</span>
           </div>

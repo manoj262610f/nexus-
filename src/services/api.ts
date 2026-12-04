@@ -38,16 +38,11 @@ import type {
   TicketStatus,
 } from '../types/nexus';
 import { auth } from '../firebase/config';
+import { getOperatingMode } from '../context/OperatingModeContext';
+import { demoProvider } from '../demo/demoProvider';
+import { ApiError } from './apiError';
 
-export class ApiError extends Error {
-  public readonly status: number;
-  public readonly code: string;
-  constructor(message: string, status: number, code = 'API_ERROR') {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
+export { ApiError };
 
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
   const mergedHeaders: Record<string, string> = {
@@ -293,7 +288,7 @@ export interface AnalyticsResponse {
   incidents: Incident[];
 }
 
-export const nexusApi = {
+export const liveNexusApi = {
   getHealth: () => requestJson<HealthCheckReport>('/api/v1/health'),
 
   getEnterprise: () => requestJson<{ enterprise: EnterpriseSnapshot }>('/api/v1/enterprise'),
@@ -834,3 +829,69 @@ export const nexusApi = {
       body: JSON.stringify({ actor }),
     }),
 };
+
+type LiveApiType = typeof liveNexusApi;
+
+function dispatchMode<K extends keyof LiveApiType>(key: K): LiveApiType[K] {
+  return ((...args: unknown[]) => {
+    const provider = getOperatingMode() === 'DEMO' ? (demoProvider as unknown as LiveApiType) : liveNexusApi;
+    const fn = provider[key] as (...fnArgs: unknown[]) => unknown;
+    return fn(...args);
+  }) as LiveApiType[K];
+}
+
+export const nexusApi: LiveApiType = {
+  getHealth: dispatchMode('getHealth'),
+  getEnterprise: dispatchMode('getEnterprise'),
+  setEnvironmentMode: dispatchMode('setEnvironmentMode'),
+  listScenarios: dispatchMode('listScenarios'),
+  resetScenario: dispatchMode('resetScenario'),
+  injectQBiteScenario: dispatchMode('injectQBiteScenario'),
+  resetQBiteScenario: dispatchMode('resetQBiteScenario'),
+  resetAllQBite: dispatchMode('resetAllQBite'),
+  getIntegrationStatus: dispatchMode('getIntegrationStatus'),
+  setIntegrationMode: dispatchMode('setIntegrationMode'),
+  testIntegration: dispatchMode('testIntegration'),
+  getDashboardSummary: dispatchMode('getDashboardSummary'),
+  listIncidents: dispatchMode('listIncidents'),
+  createIncident: dispatchMode('createIncident'),
+  getIncidentDetail: dispatchMode('getIncidentDetail'),
+  updateIncident: dispatchMode('updateIncident'),
+  deleteIncident: dispatchMode('deleteIncident'),
+  addNote: dispatchMode('addNote'),
+  listLogs: dispatchMode('listLogs'),
+  submitLogs: dispatchMode('submitLogs'),
+  investigateIncident: dispatchMode('investigateIncident'),
+  getAnalysis: dispatchMode('getAnalysis'),
+  askCopilot: dispatchMode('askCopilot'),
+  createRecoveryPlan: dispatchMode('createRecoveryPlan'),
+  listApprovals: dispatchMode('listApprovals'),
+  approveAction: dispatchMode('approveAction'),
+  rejectAction: dispatchMode('rejectAction'),
+  requestMoreEvidence: dispatchMode('requestMoreEvidence'),
+  getRecoveryCenter: dispatchMode('getRecoveryCenter'),
+  executeRecovery: dispatchMode('executeRecovery'),
+  cancelExecution: dispatchMode('cancelExecution'),
+  rollbackExecution: dispatchMode('rollbackExecution'),
+  retryRecoveryPlan: dispatchMode('retryRecoveryPlan'),
+  importSyntheticAlert: dispatchMode('importSyntheticAlert'),
+  listTriage: dispatchMode('listTriage'),
+  runTriage: dispatchMode('runTriage'),
+  autoProcessTriage: dispatchMode('autoProcessTriage'),
+  listRunbooks: dispatchMode('listRunbooks'),
+  createRunbook: dispatchMode('createRunbook'),
+  updateRunbook: dispatchMode('updateRunbook'),
+  deleteRunbook: dispatchMode('deleteRunbook'),
+  recommendRunbook: dispatchMode('recommendRunbook'),
+  listTickets: dispatchMode('listTickets'),
+  getTicket: dispatchMode('getTicket'),
+  createTicket: dispatchMode('createTicket'),
+  updateTicket: dispatchMode('updateTicket'),
+  triggerLiveDemo: dispatchMode('triggerLiveDemo'),
+  triggerSimulatedFault: dispatchMode('triggerSimulatedFault'),
+  getScorecard: dispatchMode('getScorecard'),
+  listAuditLogs: dispatchMode('listAuditLogs'),
+  getAnalytics: dispatchMode('getAnalytics'),
+  resetDemoData: dispatchMode('resetDemoData'),
+};
+
