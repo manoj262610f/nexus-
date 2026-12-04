@@ -7,6 +7,7 @@ import {
   MessageSquarePlus,
   Plus,
   Search,
+  Terminal,
   Trash2,
   Upload,
   Wrench,
@@ -23,11 +24,14 @@ import type {
   IncidentSeverity,
   IncidentStatus,
   ServiceHealthStatus,
+  SimulationStreamEvent,
 } from '../types/nexus';
 import type { NavTab } from '../types/nav';
 import {
+  formatPreciseTimestamp,
   formatRelativeTime,
   formatTimestamp,
+  logSeveritySurfaceClass,
   severityTextClass,
   statusLabel,
   statusTextClass,
@@ -146,6 +150,11 @@ export function IncidentsPage({
 
   const [bundle, setBundle] = useState<IncidentDetailBundle | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [incidentStreamLogs, setIncidentStreamLogs] = useState<SimulationStreamEvent[]>([]);
+  const [explorerLogs, setExplorerLogs] = useState<SimulationStreamEvent[]>([]);
+  const [logSeverityFilter, setLogSeverityFilter] = useState<string>('ALL');
+  const [logServiceFilter, setLogServiceFilter] = useState<string>('ALL');
+  const [logSearch, setLogSearch] = useState<string>('');
 
   const [createOpen, setCreateOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -192,11 +201,29 @@ export function IncidentsPage({
     }
   };
 
+  const loadExplorerLogs = async () => {
+    try {
+      const res = await nexusApi.listEventLogs({
+        severity: logSeverityFilter,
+        service: logServiceFilter,
+        search: logSearch.trim() || undefined,
+        limit: 80,
+      });
+      setExplorerLogs(res.logs);
+    } catch {
+      setExplorerLogs([]);
+    }
+  };
+
   const loadDetail = async (id: string) => {
     setDetailLoading(true);
     try {
-      const res = await nexusApi.getIncidentDetail(id);
+      const [res, streamRes] = await Promise.all([
+        nexusApi.getIncidentDetail(id),
+        nexusApi.listEventLogs({ incidentId: id, limit: 12 }).catch(() => ({ logs: [] as SimulationStreamEvent[] })),
+      ]);
       setBundle(res);
+      setIncidentStreamLogs(streamRes.logs);
     } catch (err) {
       onToast('error', 'Failed to load incident details', err instanceof Error ? err.message : undefined);
     } finally {
@@ -209,10 +236,15 @@ export function IncidentsPage({
   }, [search, severityFilter, categoryFilter, statusFilter, serviceFilter, sortBy, sortDir, isDemoMode]);
 
   useEffect(() => {
+    void loadExplorerLogs();
+  }, [logSeverityFilter, logServiceFilter, logSearch, isDemoMode]);
+
+  useEffect(() => {
     if (selectedIncidentId) {
       void loadDetail(selectedIncidentId);
     } else {
       setBundle(null);
+      setIncidentStreamLogs([]);
     }
   }, [selectedIncidentId, isDemoMode]);
 
@@ -722,9 +754,44 @@ export function IncidentsPage({
                   </button>
                 </div>
 
-                {/* Diagnostic Evidence Summary */}
-                <div className="space-y-2">
-                  <h4 className="text-xs font-semibold text-slate-200">Attached Diagnostic Evidence</h4>
+                {/* Diagnostic Evidence & Incident Event Stream */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-semibold text-slate-200">
+                      Incident Event Stream ({incidentStreamLogs.length})
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('logs', bundle.incident.id)}
+                      className="text-cyan-400 hover:underline text-[11px]"
+                    >
+                      Open in Log Explorer
+                    </button>
+                  </div>
+                  {incidentStreamLogs.length > 0 && (
+                    <div className="rounded-lg border border-slate-800 bg-[#070B14] divide-y divide-slate-800/70 max-h-44 overflow-y-auto font-mono text-[11px]">
+                      {incidentStreamLogs.slice(0, 8).map((ev) => (
+                        <div key={ev.id} className="px-2.5 py-2 space-y-0.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${logSeveritySurfaceClass(
+                                ev.severity
+                              )}`}
+                            >
+                              {ev.severity}
+                            </span>
+                            <span className="text-cyan-300">{ev.service}</span>
+                            <span className="text-slate-500 tabular-nums ml-auto">
+                              {formatPreciseTimestamp(ev.timestamp)}
+                            </span>
+                          </div>
+                          <p className="font-sans text-slate-200">{ev.message}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <h4 className="text-xs font-semibold text-slate-200 pt-1">Attached Diagnostic Evidence</h4>
                   {bundle.logs.length === 0 ? (
                     <p className="text-xs text-slate-400">No logs attached yet. Submit logs via Log Intelligence.</p>
                   ) : (
@@ -804,6 +871,98 @@ export function IncidentsPage({
             )}
           </div>
         )}
+      </div>
+
+      {/* Integrated Event Stream Logs Filter Panel inside Incident Explorer */}
+      <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2 text-xs font-mono text-cyan-400">
+              <Terminal className="w-3.5 h-3.5" />
+              <span>INCIDENT EXPLORER · CORRELATED EVENT LOGS</span>
+            </div>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Filter correlated service logs by severity (including CRITICAL) and click any incident-linked entry to open its detail drawer.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              aria-label="Filter incident explorer logs by severity"
+              value={logSeverityFilter}
+              onChange={(e) => setLogSeverityFilter(e.target.value)}
+              className="rounded-lg border border-slate-700 bg-[#070B14] px-2.5 py-1.5 text-slate-100"
+            >
+              <option value="ALL">All Log Severities</option>
+              <option value="CRITICAL">CRITICAL</option>
+              <option value="ERROR">ERROR</option>
+              <option value="WARNING">WARNING</option>
+              <option value="NOTICE">NOTICE</option>
+              <option value="INFO">INFO</option>
+              <option value="DEBUG">DEBUG</option>
+            </select>
+            <select
+              aria-label="Filter incident explorer logs by service"
+              value={logServiceFilter}
+              onChange={(e) => setLogServiceFilter(e.target.value)}
+              className="rounded-lg border border-slate-700 bg-[#070B14] px-2.5 py-1.5 font-mono text-slate-100"
+            >
+              <option value="ALL">All Services</option>
+              {KNOWN_SERVICES.map((svc) => (
+                <option key={svc} value={svc}>
+                  {svc}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={logSearch}
+              onChange={(e) => setLogSearch(e.target.value)}
+              placeholder="Search event message or ID..."
+              className="rounded-lg border border-slate-700 bg-[#070B14] px-2.5 py-1.5 text-slate-100 placeholder-slate-500"
+            />
+            <button
+              type="button"
+              onClick={() => onNavigate('logs')}
+              className="px-3 py-1.5 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-cyan-300"
+            >
+              Full Log Explorer →
+            </button>
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-slate-800 bg-[#070B14] divide-y divide-slate-800/70 max-h-72 overflow-y-auto font-mono text-xs">
+          {explorerLogs.length === 0 ? (
+            <div className="p-6 text-center font-sans text-xs text-slate-400">
+              No event logs match the selected filter.
+            </div>
+          ) : (
+            explorerLogs.map((ev) => (
+              <div
+                key={ev.id}
+                onClick={() => ev.incidentId && onSelectIncident(ev.incidentId)}
+                className={`px-3.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-colors ${
+                  ev.incidentId ? 'cursor-pointer hover:bg-slate-800/40' : 'opacity-80'
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="text-slate-500 tabular-nums shrink-0">{formatPreciseTimestamp(ev.timestamp)}</span>
+                  <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold shrink-0 ${logSeveritySurfaceClass(ev.severity)}`}>
+                    {ev.severity}
+                  </span>
+                  <span className="text-cyan-300 shrink-0">{ev.service}</span>
+                  <span className="font-sans text-slate-200 truncate">{ev.message}</span>
+                </div>
+                {ev.incidentId ? (
+                  <span className="text-[11px] text-cyan-400 shrink-0 self-end sm:self-center">
+                    Open {ev.incidentId} →
+                  </span>
+                ) : (
+                  <span className="text-[10px] text-slate-500 shrink-0 self-end sm:self-center">Baseline telemetry</span>
+                )}
+              </div>
+            ))
+          )}
+        </div>
       </div>
 
       {/* Custom Incident Builder / Edit Modal */}

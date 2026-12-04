@@ -1,4 +1,4 @@
-import { Activity, AlertTriangle, CheckCircle2, Play, RefreshCw, Server, Terminal, Zap } from 'lucide-react';
+import { Activity, AlertTriangle, CheckCircle2, Pause, Play, RefreshCw, Server, Terminal, Zap } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
   Area,
@@ -26,9 +26,10 @@ import type {
 import type { NavTab } from '../types/nav';
 import {
   environmentModeLabel,
+  formatPreciseTimestamp,
+  logSeveritySurfaceClass,
   serviceHealthBorderClass,
   serviceHealthTextClass,
-  severityTextClass,
 } from '../utils/format';
 import type { ToastMessage } from '../components/Toast';
 
@@ -53,13 +54,14 @@ export function LiveOperationsPage({
   onNavigate,
   onToast,
 }: LiveOperationsPageProps) {
-  const { isDemoMode } = useOperatingMode();
+  const { isDemoMode, simulationRunning, toggleSimulationRunning } = useOperatingMode();
   const [switching, setSwitching] = useState(false);
   const [faultType, setFaultType] = useState<SimulatedFaultType>('LATENCY_SPIKE');
   const [targetService, setTargetService] = useState<string>('order-api');
   const [injectingFault, setInjectingFault] = useState(false);
   const [lastFault, setLastFault] = useState<SimulatedFaultResult | null>(null);
   const [incidents, setIncidents] = useState<Incident[]>([]);
+  const [streamFilter, setStreamFilter] = useState<'ALL' | 'ERRORS_WARN' | 'CRITICAL'>('ALL');
 
   useEffect(() => {
     nexusApi
@@ -532,44 +534,113 @@ export function LiveOperationsPage({
 
       {/* Synthetic Stream Event Feed */}
       <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Terminal className="w-4 h-4 text-cyan-400" />
             <h3 className="text-sm font-semibold text-white">Scenario-Derived Synthetic Telemetry Stream</h3>
+            <span className="text-[11px] font-mono text-slate-400">
+              ({enterprise.eventStream.length} events)
+            </span>
           </div>
-          <span className="text-[11px] font-mono text-slate-400">SYNTHETIC DEMO LOG FEED</span>
-        </div>
-
-        <div className="rounded-lg border border-slate-800 bg-[#070B14] divide-y divide-slate-800/70 max-h-80 overflow-y-auto font-mono text-xs">
-          {enterprise.eventStream.map((ev) => (
-            <div key={ev.id} className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-start sm:items-center gap-2.5 min-w-0">
-                <span className="text-slate-500 shrink-0 tabular-nums">{ev.timestamp}</span>
-                <span
-                  className={`shrink-0 font-semibold ${
-                    ev.severity === 'CRITICAL' || ev.severity === 'ERROR'
-                      ? severityTextClass('CRITICAL')
-                      : ev.severity === 'WARNING'
-                        ? severityTextClass('HIGH')
-                        : 'text-emerald-400'
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex items-center gap-1 p-0.5 rounded-lg border border-slate-800 bg-[#070B14]">
+              {(
+                [
+                  { id: 'ALL', label: 'All' },
+                  { id: 'ERRORS_WARN', label: 'Errors & Warn' },
+                  { id: 'CRITICAL', label: 'Critical' },
+                ] as const
+              ).map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setStreamFilter(chip.id)}
+                  className={`px-2 py-1 rounded text-[11px] transition-colors ${
+                    streamFilter === chip.id
+                      ? chip.id === 'CRITICAL'
+                        ? 'bg-rose-600/30 text-rose-200'
+                        : 'bg-slate-800 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  {ev.severity}
-                </span>
-                <span className="text-cyan-400 shrink-0">{ev.service}</span>
-                <span className="text-slate-200 truncate">{ev.message}</span>
-              </div>
-              {ev.incidentId && (
-                <button
-                  type="button"
-                  onClick={() => onNavigate('investigation', ev.incidentId)}
-                  className="text-[11px] text-cyan-400 hover:text-cyan-300 shrink-0 self-end sm:self-center"
-                >
-                  Open {ev.incidentId} →
+                  {chip.label}
                 </button>
-              )}
+              ))}
             </div>
-          ))}
+            {isDemoMode && (
+              <button
+                type="button"
+                onClick={toggleSimulationRunning}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-mono ${
+                  simulationRunning
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                }`}
+              >
+                {simulationRunning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                <span>{simulationRunning ? 'Live' : 'Paused'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigate('logs')}
+              className="text-[11px] font-mono text-cyan-400 hover:text-cyan-300"
+            >
+              Log Explorer →
+            </button>
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-slate-800 bg-[#070B14] divide-y divide-slate-800/70 max-h-96 overflow-y-auto font-mono text-xs">
+          {(() => {
+            const visibleStream = enterprise.eventStream.filter((ev) => {
+              if (streamFilter === 'CRITICAL') return ev.severity === 'CRITICAL';
+              if (streamFilter === 'ERRORS_WARN') {
+                return ev.severity === 'CRITICAL' || ev.severity === 'ERROR' || ev.severity === 'WARNING';
+              }
+              return true;
+            });
+            if (visibleStream.length === 0) {
+              return (
+                <div className="px-4 py-6 text-center font-sans text-xs text-slate-400">
+                  No telemetry events match the selected severity filter.
+                </div>
+              );
+            }
+            return visibleStream.map((ev) => (
+              <div key={ev.id} className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-800/30">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="text-slate-500 shrink-0 tabular-nums">{formatPreciseTimestamp(ev.timestamp)}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold shrink-0 ${logSeveritySurfaceClass(
+                      ev.severity
+                    )}`}
+                  >
+                    {ev.severity}
+                  </span>
+                  <span className="text-cyan-400 shrink-0">{ev.service}</span>
+                  {ev.category && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 text-slate-400 shrink-0">
+                      {ev.category}
+                    </span>
+                  )}
+                  <span className="font-sans text-slate-200 truncate">{ev.message}</span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                  {ev.traceId && <span className="text-[10px] text-slate-500">{ev.traceId}</span>}
+                  {ev.incidentId && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('investigation', ev.incidentId!)}
+                      className="text-[11px] text-cyan-400 hover:text-cyan-300"
+                    >
+                      Open {ev.incidentId} →
+                    </button>
+                  )}
+                </div>
+              </div>
+            ));
+          })()}
         </div>
       </div>
     </div>

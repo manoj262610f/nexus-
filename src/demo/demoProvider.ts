@@ -31,6 +31,7 @@ import type {
   SimulatedFaultType,
   SimulatedOrderFlowStep,
   SimulationEnvironmentMode,
+  SimulationStreamEvent,
   SyntheticTelemetrySnapshot,
   TicketPriority,
   TicketStatus,
@@ -57,6 +58,19 @@ import {
   runDemoTriage,
   validateDemoExecutionAuthorization,
 } from './demoEngines';
+import {
+  appendDemoLogSequence,
+  buildApprovalDecisionLogInputs,
+  buildExecutionLogInputs,
+  buildInvestigationLogInputs,
+  buildRecoveryPlanLogInputs,
+  buildScenarioFaultLogInputs,
+  buildTriageLogInputs,
+  exportDemoEventLogsCsv,
+  filterDemoEventLogs,
+  makeTraceId,
+  type DemoLogFilterParams,
+} from './demoLogEngine';
 import { FALSE_POSITIVE_SCENARIO, QBITE_SEVEN_SCENARIO_TEMPLATES, QBITE_TOPOLOGY_EDGES } from './demoSeed';
 import { demoStore } from './demoStore';
 
@@ -124,6 +138,17 @@ export const demoProvider = {
     } else {
       s.activeScenarioName = 'Simulated QBite Incident Active';
     }
+    s.eventStream = appendDemoLogSequence(s.eventStream, [
+      {
+        service: 'system-sandbox',
+        severity: mode === 'INCIDENT' ? 'WARNING' : 'NOTICE',
+        category: 'SYSTEM',
+        traceId: makeTraceId('ENV'),
+        message: `Simulation environment mode switched to ${mode} by ${actor}.`,
+        details: { mode, actor },
+        source: 'Live Operations Control',
+      },
+    ]);
     s.auditLogs.unshift(
       makeAuditLog({
         incidentId: null,
@@ -197,6 +222,18 @@ export const demoProvider = {
       inc.resolvedAt = now;
       inc.updatedAt = now;
       delete s.serviceOverrides[inc.affectedService];
+      s.eventStream = appendDemoLogSequence(s.eventStream, [
+        {
+          service: inc.affectedService,
+          severity: 'INFO',
+          category: 'VERIFICATION',
+          incidentId: inc.id,
+          traceId: makeTraceId('RST'),
+          message: `Scenario ${inc.id} reset cleanly; ${inc.affectedService} restored to healthy baseline by ${actor}.`,
+          details: { actor, restoredService: inc.affectedService },
+          source: 'Scenario Lab Control',
+        },
+      ]);
       s.auditLogs.unshift(
         makeAuditLog({
           incidentId: inc.id,
@@ -237,6 +274,17 @@ export const demoProvider = {
     });
     s.environmentMode = 'NORMAL';
     s.activeScenarioName = 'Normal QBite Baseline';
+    s.eventStream = appendDemoLogSequence(s.eventStream, [
+      {
+        service: 'system-sandbox',
+        severity: 'NOTICE',
+        category: 'SYSTEM',
+        traceId: makeTraceId('RST'),
+        message: `All QBite simulated faults reset cleanly; 9 virtual services restored healthy by ${actor}.`,
+        details: { actor },
+        source: 'Scenario Lab Control',
+      },
+    ]);
     s.auditLogs.unshift(
       makeAuditLog({
         incidentId: null,
@@ -471,6 +519,19 @@ export const demoProvider = {
       s.logs.unshift(createdLog);
     }
 
+    const customFaultStream = buildScenarioFaultLogInputs({
+      scenarioKey: payload.category,
+      incidentId: id,
+      targetService: payload.affectedService,
+      severity: payload.severity,
+      actor: payload.reporter || 'Demo Operator',
+      description: payload.title,
+      httpCode: payload.syntheticTelemetry?.httpCode ?? (payload.severity === 'CRITICAL' ? 503 : 500),
+      responseTimeMs: payload.syntheticTelemetry?.responseTimeMs ?? (payload.severity === 'CRITICAL' ? 2900 : 1200),
+      errorRatePercent: payload.syntheticTelemetry?.errorRatePercent ?? (payload.severity === 'CRITICAL' ? 32 : 12),
+    });
+    s.eventStream = appendDemoLogSequence(s.eventStream, customFaultStream.inputs);
+
     s.tickets.unshift(buildDemoTicketFromIncident(incident, payload.reporter || 'Demo Operator'));
     s.auditLogs.unshift(
       makeAuditLog({
@@ -619,6 +680,19 @@ export const demoProvider = {
       createdAt: new Date().toISOString(),
     };
     s.logs.unshift(log);
+    const incForLog = s.incidents.find((i) => i.id === id);
+    s.eventStream = appendDemoLogSequence(s.eventStream, [
+      {
+        service: incForLog?.affectedService || 'log-intake',
+        severity: log.errorCount > 0 ? 'WARNING' : 'INFO',
+        category: 'SYSTEM',
+        incidentId: id,
+        traceId: makeTraceId('LOG'),
+        message: `Operator ${submittedBy} attached ${log.entryCount} diagnostic line(s) from ${log.sourceName} (${log.errorCount} errors).`,
+        details: { logId: log.id, entryCount: log.entryCount, errorCount: log.errorCount },
+        source: 'Log Explorer Intake',
+      },
+    ]);
     s.auditLogs.unshift(
       makeAuditLog({
         incidentId: id,
@@ -639,7 +713,13 @@ export const demoProvider = {
 
     const logs = s.logs.filter((l) => l.incidentId === id);
     const services = buildDemoVirtualServices(s);
-    const inv = runDemoInvestigation({ incident, logs, services, runbooks: s.runbooks });
+    const inv = runDemoInvestigation({
+      incident,
+      logs,
+      streamLogs: s.eventStream,
+      services,
+      runbooks: s.runbooks,
+    });
     s.investigations.unshift(inv);
 
     if (incident.status === 'OPEN') {
@@ -655,6 +735,7 @@ export const demoProvider = {
       ticket.updatedAt = new Date().toISOString();
     }
 
+    s.eventStream = appendDemoLogSequence(s.eventStream, buildInvestigationLogInputs(inv, actor));
     s.auditLogs.unshift(
       makeAuditLog({
         incidentId: id,
@@ -750,6 +831,7 @@ export const demoProvider = {
       ticket.updatedAt = new Date().toISOString();
     }
 
+    s.eventStream = appendDemoLogSequence(s.eventStream, buildRecoveryPlanLogInputs(plan, approval, actor));
     s.auditLogs.unshift(
       makeAuditLog({
         incidentId: id,
@@ -803,6 +885,7 @@ export const demoProvider = {
       ticket.updatedAt = now;
     }
 
+    s.eventStream = appendDemoLogSequence(s.eventStream, buildApprovalDecisionLogInputs(apr, 'APPROVED', actor));
     s.auditLogs.unshift(
       makeAuditLog({
         incidentId: apr.incidentId,
@@ -839,6 +922,7 @@ export const demoProvider = {
       ticket.updatedAt = now;
     }
 
+    s.eventStream = appendDemoLogSequence(s.eventStream, buildApprovalDecisionLogInputs(apr, 'REJECTED', actor));
     s.auditLogs.unshift(
       makeAuditLog({
         incidentId: apr.incidentId,
@@ -861,6 +945,10 @@ export const demoProvider = {
     apr.decisionNote = decisionNote || 'Additional logs/diagnostics requested before authorization.';
     apr.decidedAt = new Date().toISOString();
 
+    s.eventStream = appendDemoLogSequence(
+      s.eventStream,
+      buildApprovalDecisionLogInputs(apr, 'MORE_EVIDENCE_REQUESTED', actor)
+    );
     s.auditLogs.unshift(
       makeAuditLog({
         incidentId: apr.incidentId,
@@ -970,6 +1058,7 @@ export const demoProvider = {
       plan: plan!,
       approval: approval!,
       services,
+      streamLogs: s.eventStream,
       simulateVerificationFailure: payload.simulateVerificationFailure,
     });
 
@@ -979,17 +1068,32 @@ export const demoProvider = {
     incident.status = nextIncidentStatus;
     incident.updatedAt = execution.completedAt;
 
+    const tpl = QBITE_SEVEN_SCENARIO_TEMPLATES.find((t) => t.incidentId === incidentId);
+    const peerSvcIds = tpl
+      ? [tpl.service, tpl.correlatedService, 'kitchen-portal'].filter((x, i, arr) => arr.indexOf(x) === i)
+      : [incident.affectedService];
+
     if (nextIncidentStatus === 'RESOLVED') {
       incident.resolvedAt = execution.completedAt;
       delete s.serviceOverrides[incident.affectedService];
-      // Also resolve peer correlated service degradation cleanly
-      const tpl = QBITE_SEVEN_SCENARIO_TEMPLATES.find((t) => t.incidentId === incidentId);
       if (tpl) {
         delete s.serviceOverrides[tpl.service];
         delete s.serviceOverrides[tpl.correlatedService];
       }
       updateEnvironmentIfClear(s);
     }
+
+    const exeLogInputs = buildExecutionLogInputs({
+      incident,
+      plan: plan!,
+      execution,
+      restoredPeers: peerSvcIds,
+      actor: payload.actor,
+    });
+    s.eventStream = appendDemoLogSequence(s.eventStream, exeLogInputs);
+    execution.verification.afterLogs = s.eventStream
+      .filter((ev) => ev.incidentId === incident.id && (ev.category === 'VERIFICATION' || ev.category === 'RECOVERY_EXECUTION'))
+      .slice(0, exeLogInputs.length);
 
     const ticket = s.tickets.find((t) => t.incidentId === incidentId);
     if (ticket) {
@@ -1038,6 +1142,18 @@ export const demoProvider = {
     if (!exe) throw new ApiError(`Execution ${executionId} not found.`, 404, 'NOT_FOUND');
     exe.cancelled = true;
     exe.status = 'CANCELLED';
+    s.eventStream = appendDemoLogSequence(s.eventStream, [
+      {
+        service: 'runbook-engine',
+        severity: 'WARNING',
+        category: 'RECOVERY_EXECUTION',
+        incidentId: exe.incidentId,
+        traceId: makeTraceId('CNC'),
+        message: `Execution ${executionId} cancelled by ${actor}.`,
+        details: { executionId, actor },
+        source: 'Recovery Center',
+      },
+    ]);
     s.auditLogs.unshift(
       makeAuditLog({
         incidentId: exe.incidentId,
@@ -1062,6 +1178,18 @@ export const demoProvider = {
       inc.resolvedAt = null;
       inc.updatedAt = new Date().toISOString();
     }
+    s.eventStream = appendDemoLogSequence(s.eventStream, [
+      {
+        service: inc?.affectedService || 'runbook-engine',
+        severity: 'WARNING',
+        category: 'RECOVERY_EXECUTION',
+        incidentId: exe.incidentId,
+        traceId: makeTraceId('RBK'),
+        message: `Rolled back execution ${executionId} by ${actor}; incident ${exe.incidentId} reopened.`,
+        details: { executionId, actor },
+        source: 'Recovery Center',
+      },
+    ]);
     s.auditLogs.unshift(
       makeAuditLog({
         incidentId: exe.incidentId,
@@ -1165,6 +1293,7 @@ export const demoProvider = {
       ticket.updatedAt = new Date().toISOString();
     }
 
+    s.eventStream = appendDemoLogSequence(s.eventStream, buildTriageLogInputs(triage, actor));
     s.auditLogs.unshift(
       makeAuditLog({
         incidentId,
@@ -1743,6 +1872,46 @@ export const demoProvider = {
     csv: generateDemoAnalyticsCsv(demoStore.getState(), from, to),
     filename: 'qbite-nexus-demo-incidents-report.csv',
   }),
+
+  listEventLogs: async (
+    params?: DemoLogFilterParams
+  ): Promise<{ logs: SimulationStreamEvent[]; totalStored: number; liveModeIsolated?: boolean }> => {
+    const s = demoStore.getState();
+    const filtered = filterDemoEventLogs(s.eventStream || [], params);
+    return {
+      logs: filtered,
+      totalStored: (s.eventStream || []).length,
+    };
+  },
+
+  clearDemoEventLogs: async (actor: string): Promise<{ ok: boolean; remaining: number }> => {
+    demoStore.clearEventLogs(actor);
+    return {
+      ok: true,
+      remaining: demoStore.getState().eventStream.length,
+    };
+  },
+
+  exportDemoEventLogs: async (
+    format: 'json' | 'csv',
+    params?: DemoLogFilterParams
+  ): Promise<{ content: string; filename: string; count: number }> => {
+    const s = demoStore.getState();
+    const filtered = filterDemoEventLogs(s.eventStream || [], params);
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    if (format === 'csv') {
+      return {
+        content: exportDemoEventLogsCsv(filtered),
+        filename: `qbite-demo-logs-${stamp}.csv`,
+        count: filtered.length,
+      };
+    }
+    return {
+      content: JSON.stringify(filtered, null, 2),
+      filename: `qbite-demo-logs-${stamp}.json`,
+      count: filtered.length,
+    };
+  },
 
   // Demo-specific helpers
   getTimeSeries: () => demoStore.getState().timeSeries,

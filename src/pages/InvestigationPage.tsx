@@ -24,7 +24,7 @@ import type {
   RunbookRecommendation,
 } from '../types/nexus';
 import type { NavTab } from '../types/nav';
-import { formatTimestamp, severityTextClass, statusLabel } from '../utils/format';
+import { formatPreciseTimestamp, formatTimestamp, logSeveritySurfaceClass, severityTextClass, statusLabel } from '../utils/format';
 
 interface InvestigationPageProps {
   operatorName: string;
@@ -573,6 +573,78 @@ export function InvestigationPage({
                           </div>
                         ))}
                       </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Chronological Log Evidence & First Abnormal Event (Confirmed Facts Only) */}
+                <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-[10px] font-mono text-emerald-400 uppercase tracking-wide block">
+                        CONFIRMED LOG EVIDENCE (SEPARATE FROM HYPOTHESES)
+                      </span>
+                      <h4 className="text-sm font-semibold text-white">
+                        Chronological Log Sequence &amp; First Abnormal Event
+                      </h4>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('logs', targetId)}
+                      className="text-cyan-400 hover:text-cyan-300 font-mono text-[11px]"
+                    >
+                      Open in Log Explorer →
+                    </button>
+                  </div>
+
+                  {report.firstAbnormalEvent && (
+                    <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+                        <span className="text-rose-300 font-semibold">FIRST ABNORMAL EVENT DETECTED</span>
+                        <span className="text-slate-300 tabular-nums">
+                          {formatPreciseTimestamp(report.firstAbnormalEvent.timestamp)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <span
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-mono font-semibold ${logSeveritySurfaceClass(
+                            report.firstAbnormalEvent.severity
+                          )}`}
+                        >
+                          {report.firstAbnormalEvent.severity}
+                        </span>
+                        <span className="font-mono text-cyan-300">{report.firstAbnormalEvent.service}</span>
+                        <span className="text-slate-100">{report.firstAbnormalEvent.message}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {(report.chronologicalLogSequence ?? []).length > 0 ? (
+                    <div className="rounded-lg border border-slate-800 bg-[#070B14] divide-y divide-slate-800/70 max-h-64 overflow-y-auto font-mono">
+                      {(report.chronologicalLogSequence ?? []).map((step, idx) => (
+                        <div key={`${step.timestamp}-${idx}`} className="px-3 py-2 flex flex-wrap items-center gap-2 text-[11px]">
+                          <span className="text-slate-500 tabular-nums shrink-0">
+                            {formatPreciseTimestamp(step.timestamp)}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold shrink-0 ${logSeveritySurfaceClass(
+                              step.severity
+                            )}`}
+                          >
+                            {step.severity}
+                          </span>
+                          <span className="text-cyan-400 shrink-0">{step.service}</span>
+                          <span className="font-sans text-slate-200 flex-1 min-w-[180px]">{step.message}</span>
+                          {step.traceId && <span className="text-slate-500 text-[10px]">{step.traceId}</span>}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-amber-200 flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <span>
+                        No synthetic stream events or diagnostic log bundles are currently stored for {targetId} (logs may have been cleared or not yet captured). Root-cause confidence is constrained accordingly.
+                      </span>
                     </div>
                   )}
                 </div>

@@ -18,9 +18,11 @@ import type {
   RunbookRecord,
   ServiceDependencyEdge,
   SimulationEnvironmentMode,
+  SimulationStreamEvent,
   SystemEventRecord,
   TelemetryTimePoint,
 } from '../types/nexus';
+import { createInitialDemoLogStream } from './demoLogEngine';
 
 export const DEMO_STATE_VERSION = 2;
 
@@ -66,6 +68,7 @@ export interface DemoSimulationState {
   triageResults: AITriageResult[];
   tickets: ITTicket[];
   timeSeries: TelemetryTimePoint[];
+  eventStream: SimulationStreamEvent[];
   serviceOverrides: Record<string, ServiceSimulationOverride>;
 }
 
@@ -2010,6 +2013,7 @@ export function createInitialDemoState(): DemoSimulationState {
     triageResults,
     tickets,
     timeSeries: buildBaselineTimeSeries(),
+    eventStream: createInitialDemoLogStream(incidents, nowIso),
     serviceOverrides: {},
   };
 }

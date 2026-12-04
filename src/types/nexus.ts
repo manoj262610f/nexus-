@@ -284,6 +284,9 @@ export interface InvestigationReport {
   businessImpact?: string;
   verificationCriteria?: string[];
   requiresHumanApproval?: boolean;
+  chronologicalLogSequence?: ChronologicalLogStep[];
+  firstAbnormalEvent?: ChronologicalLogStep | null;
+  correlatedLogEvents?: SimulationStreamEvent[];
 }
 
 export interface InvestigationRecord {
@@ -358,6 +361,8 @@ export interface VerificationResult {
   outcome?: VerificationOutcome;
   summary: string;
   verifiedAt: string;
+  beforeLogs?: SimulationStreamEvent[];
+  afterLogs?: SimulationStreamEvent[];
 }
 
 export interface ExecutionStepState {
@@ -487,13 +492,28 @@ export interface DemoScenario {
   injectionStatus?: 'INJECTED' | 'IDLE' | 'RECOVERED';
 }
 
+export type LogStreamSeverity = 'DEBUG' | 'INFO' | 'NOTICE' | 'WARNING' | 'ERROR' | 'CRITICAL';
+
+export interface ChronologicalLogStep {
+  timestamp: string;
+  severity: LogStreamSeverity | string;
+  service: string;
+  category?: string;
+  traceId?: string | null;
+  message: string;
+}
+
 export interface SimulationStreamEvent {
   id: string;
   timestamp: string;
   service: string;
-  severity: 'INFO' | 'WARNING' | 'ERROR' | 'CRITICAL';
+  severity: LogStreamSeverity;
+  category?: string;
+  incidentId?: string | null;
+  traceId?: string | null;
   message: string;
-  incidentId?: string;
+  details?: Record<string, unknown>;
+  source?: string;
 }
 
 export interface EnterpriseSnapshot {

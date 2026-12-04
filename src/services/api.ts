@@ -34,6 +34,7 @@ import type {
   SimulatedFaultResult,
   SimulatedFaultType,
   SimulationEnvironmentMode,
+  SimulationStreamEvent,
   SymptomCauseLink,
   SyntheticTelemetrySnapshot,
   TicketPriority,
@@ -41,6 +42,7 @@ import type {
 } from '../types/nexus';
 import { auth } from '../firebase/config';
 import { getOperatingMode } from '../context/OperatingModeContext';
+import type { DemoLogFilterParams } from '../demo/demoLogEngine';
 import { demoProvider } from '../demo/demoProvider';
 import { ApiError } from './apiError';
 
@@ -879,6 +881,74 @@ export const liveNexusApi = {
       method: 'POST',
       body: JSON.stringify({ actor }),
     }),
+
+  listEventLogs: async (
+    params?: DemoLogFilterParams
+  ): Promise<{ logs: SimulationStreamEvent[]; totalStored: number; liveModeIsolated?: boolean }> => {
+    // Strictly isolate LIVE MODE from DEMO synthetic logs; map real diagnostic log entries read-only if requested
+    const { logs } = await liveNexusApi.listLogs(params?.incidentId || undefined);
+    const converted: SimulationStreamEvent[] = logs
+      .flatMap((bundle) =>
+        bundle.parsedEntries.map((entry, idx) => ({
+          id: `${bundle.id}-${idx + 1}`,
+          timestamp: entry.timestamp || bundle.createdAt,
+          service: bundle.sourceName,
+          severity: (entry.level === 'UNKNOWN' ? 'NOTICE' : entry.level) as SimulationStreamEvent['severity'],
+          category: 'LIVE_DIAGNOSTIC',
+          incidentId: bundle.incidentId,
+          traceId: null,
+          message: entry.message,
+          details: { sourceName: bundle.sourceName, bundleId: bundle.id, suspicious: entry.suspicious },
+          source: bundle.submittedBy || 'Live Diagnostic Bundle',
+        }))
+      )
+      .filter((ev) => {
+        if (params?.severity && params.severity !== 'ALL' && ev.severity !== params.severity) return false;
+        if (params?.service && params.service !== 'ALL' && !ev.service.toLowerCase().includes(params.service.toLowerCase())) return false;
+        if (params?.search && !ev.message.toLowerCase().includes(params.search.toLowerCase())) return false;
+        return true;
+      });
+    const limited = typeof params?.limit === 'number' && params.limit > 0 ? converted.slice(0, params.limit) : converted;
+    return {
+      logs: limited,
+      totalStored: converted.length,
+      liveModeIsolated: true,
+    };
+  },
+
+  clearDemoEventLogs: async (_actor: string): Promise<{ ok: boolean; remaining: number }> => {
+    throw new ApiError(
+      'Cannot clear synthetic demo logs while LIVE MODE is active.',
+      403,
+      'LIVE_MODE_PROTECTED'
+    );
+  },
+
+  exportDemoEventLogs: async (
+    format: 'json' | 'csv',
+    params?: DemoLogFilterParams
+  ): Promise<{ content: string; filename: string; count: number }> => {
+    const res = await liveNexusApi.listEventLogs(params);
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    if (format === 'csv') {
+      const header = 'id,timestamp,severity,service,category,incidentId,message';
+      const rows = res.logs.map((l) =>
+        [l.id, l.timestamp, l.severity, l.service, l.category || '', l.incidentId || '', l.message]
+          .map((c) => `"${String(c).replace(/"/g, '""')}"`)
+          .join(',')
+      );
+      return {
+        content: [header, ...rows].join('\n'),
+        filename: `qbite-live-logs-${stamp}.csv`,
+        count: res.logs.length,
+      };
+    }
+    return {
+      content: JSON.stringify(res.logs, null, 2),
+      filename: `qbite-live-logs-${stamp}.json`,
+      count: res.logs.length,
+    };
+  },
 };
 
 type LiveApiType = typeof liveNexusApi;
@@ -945,5 +1015,8 @@ export const nexusApi: LiveApiType = {
   getAnalytics: dispatchMode('getAnalytics'),
   exportAnalyticsCsvContent: dispatchMode('exportAnalyticsCsvContent'),
   resetDemoData: dispatchMode('resetDemoData'),
+  listEventLogs: dispatchMode('listEventLogs'),
+  clearDemoEventLogs: dispatchMode('clearDemoEventLogs'),
+  exportDemoEventLogs: dispatchMode('exportDemoEventLogs'),
 };
 

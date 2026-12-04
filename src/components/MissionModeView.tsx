@@ -29,9 +29,12 @@ import type {
   RecoveryPlan,
   RunbookRecommendation,
   SimulatedOrderFlowStep,
+  SimulationStreamEvent,
 } from '../types/nexus';
 import {
   approvalStatusLabel,
+  formatPreciseTimestamp,
+  logSeveritySurfaceClass,
   serviceHealthBorderClass,
   serviceHealthTextClass,
   severityTextClass,
@@ -101,6 +104,7 @@ export function MissionModeView({
   const [analysisData, setAnalysisData] = useState<IncidentAnalysisData | null>(null);
   const [recommendation, setRecommendation] = useState<RunbookRecommendation | null>(null);
   const [orderFlowSteps, setOrderFlowSteps] = useState<SimulatedOrderFlowStep[]>([]);
+  const [incidentStreamLogs, setIncidentStreamLogs] = useState<SimulationStreamEvent[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -112,24 +116,29 @@ export function MissionModeView({
     setLoading(true);
     setLoadError(null);
     try {
-      const [data, analysis, recRes] = await Promise.all([
+      const [data, analysis, recRes, streamRes] = await Promise.all([
         nexusApi.getIncidentDetail(scenarioId),
         nexusApi.getAnalysis(scenarioId).catch(() => null),
         nexusApi.recommendRunbook(scenarioId).catch(() => null),
+        nexusApi.listEventLogs({ incidentId: scenarioId, limit: 40 }).catch(() => ({ logs: [] as SimulationStreamEvent[] })),
       ]);
       setBundle(data);
       setAnalysisData(analysis);
       setRecommendation(recRes?.recommendation ?? null);
+      setIncidentStreamLogs(streamRes.logs);
     } catch (err) {
       const msg =
         err instanceof Error
-          ? err.message
+          ? err instanceof Error
+            ? err.message
+            : 'Scenario record unavailable.'
           : isDemoMode
             ? 'Scenario record not found in Demo Sandbox yet.'
             : 'Scenario record not found in Firestore yet.';
       setBundle(null);
       setAnalysisData(null);
       setRecommendation(null);
+      setIncidentStreamLogs([]);
       setLoadError(msg);
       onToast('error', 'Mission Mode failed to load scenario', msg);
     } finally {
@@ -623,7 +632,37 @@ export function MissionModeView({
             {stepIndex === 4 && (
               <>
                 <div className="text-xs font-mono text-cyan-400">STAGE 5 · DIAGNOSTIC EVIDENCE &amp; LOGS</div>
-                <h2 className="text-xl font-bold text-white">Attached Synthetic Diagnostic Logs ({bundle.logs.length})</h2>
+                <h2 className="text-xl font-bold text-white">
+                  Live Incident Event Stream ({incidentStreamLogs.length}) &amp; Log Bundles ({bundle.logs.length})
+                </h2>
+
+                {incidentStreamLogs.length > 0 ? (
+                  <div className="rounded-lg border border-slate-800 bg-[#070B14] divide-y divide-slate-800/70 max-h-60 overflow-y-auto font-mono text-xs">
+                    {incidentStreamLogs.map((ev) => (
+                      <div key={ev.id} className="px-3.5 py-2 flex flex-wrap items-center gap-2">
+                        <span className="text-slate-500 tabular-nums shrink-0">
+                          {formatPreciseTimestamp(ev.timestamp)}
+                        </span>
+                        <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold shrink-0 ${logSeveritySurfaceClass(ev.severity)}`}>
+                          {ev.severity}
+                        </span>
+                        <span className="text-cyan-400 shrink-0">{ev.service}</span>
+                        {ev.category && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900 text-slate-400">
+                            {ev.category}
+                          </span>
+                        )}
+                        <span className="font-sans text-slate-200 flex-1 min-w-[180px]">{ev.message}</span>
+                        {ev.traceId && <span className="text-[10px] text-slate-500">{ev.traceId}</span>}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+                    No synthetic event stream entries recorded for {scenarioId} yet. Inject the fault in Stage 3 to generate a chronological trace.
+                  </div>
+                )}
+
                 {bundle.logs.length === 0 ? (
                   <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 text-xs text-slate-400">
                     No raw diagnostic log bundles attached to this incident yet. Telemetry metrics remain available for analysis.
@@ -677,13 +716,19 @@ export function MissionModeView({
                   </button>
                 </div>
                 {latestInv && (
-                  <div className="rounded-lg border border-emerald-500/30 bg-[#070B14] p-4 text-xs space-y-1">
+                  <div className="rounded-lg border border-emerald-500/30 bg-[#070B14] p-4 text-xs space-y-1.5">
                     <p className="font-mono text-emerald-400">
                       Investigation Complete · {latestInv.id} ({latestInv.engineName})
                     </p>
                     <p className="text-slate-200 font-semibold">
                       {latestInv.report?.primaryRootCause || 'Investigation completed'}
                     </p>
+                    {latestInv.report?.firstAbnormalEvent && (
+                      <p className="font-mono text-[11px] text-rose-300">
+                        First Abnormal Event [{latestInv.report.firstAbnormalEvent.service}]:{' '}
+                        {latestInv.report.firstAbnormalEvent.message}
+                      </p>
+                    )}
                   </div>
                 )}
               </>
@@ -697,6 +742,16 @@ export function MissionModeView({
                   <p className="text-sm text-amber-300">Return to Stage 6 and run an investigation first.</p>
                 ) : (
                   <div className="space-y-4 text-xs">
+                    {latestInv.report?.firstAbnormalEvent && (
+                      <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-rose-300 font-semibold">FIRST ABNORMAL LOG:</span>
+                        <span className="font-mono text-cyan-300">{latestInv.report.firstAbnormalEvent.service}</span>
+                        <span className="text-slate-100">{latestInv.report.firstAbnormalEvent.message}</span>
+                        <span className="text-slate-400 font-mono ml-auto">
+                          {formatPreciseTimestamp(latestInv.report.firstAbnormalEvent.timestamp)}
+                        </span>
+                      </div>
+                    )}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-2">
                         <p className="font-semibold text-emerald-400">Observed Facts ({observedEvidence.length})</p>
@@ -764,6 +819,28 @@ export function MissionModeView({
                         )}
                       </div>
                     </div>
+                    {(latestInv?.report?.correlatedLogEvents?.length || incidentStreamLogs.length > 0) && (
+                      <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-2">
+                        <p className="font-semibold text-white">
+                          Correlated Cross-Service Log Events
+                        </p>
+                        <div className="space-y-1.5 font-mono text-[11px] max-h-40 overflow-y-auto">
+                          {(latestInv?.report?.correlatedLogEvents && latestInv.report.correlatedLogEvents.length > 0
+                            ? latestInv.report.correlatedLogEvents
+                            : incidentStreamLogs.slice(0, 6)
+                          ).map((ev, idx) => (
+                            <div key={idx} className="flex flex-wrap items-center gap-2 border-t border-slate-800/70 pt-1.5 first:border-0 first:pt-0">
+                              <span className="text-slate-500 tabular-nums">{formatPreciseTimestamp(ev.timestamp)}</span>
+                              <span className={`px-1.5 py-0.5 rounded border text-[10px] ${logSeveritySurfaceClass(ev.severity)}`}>
+                                {ev.severity}
+                              </span>
+                              <span className="text-cyan-300">{ev.service}</span>
+                              <span className="font-sans text-slate-300">{ev.message}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <p className="text-xs text-slate-400">Correlation telemetry loaded on investigation completion.</p>
@@ -880,12 +957,34 @@ export function MissionModeView({
                       </button>
                     )}
                     {latestExecution && (
-                      <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 font-mono text-xs space-y-1">
-                        {latestExecution.executionLogs.map((l, idx) => (
-                          <div key={idx} className="text-slate-300">
-                            <span className="text-cyan-400">[{l.stage}]</span> {l.message}
+                      <div className="space-y-3">
+                        <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 font-mono text-xs space-y-1">
+                          {latestExecution.executionLogs.map((l, idx) => (
+                            <div key={idx} className="text-slate-300">
+                              <span className="text-cyan-400">[{l.stage}]</span> {l.message}
+                            </div>
+                          ))}
+                        </div>
+                        {incidentStreamLogs.some((ev) => ev.category === 'RECOVERY_EXECUTION' || ev.category === 'VERIFICATION') && (
+                          <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3.5 space-y-1.5 font-mono text-[11px]">
+                            <span className="text-emerald-400 block font-sans font-semibold text-xs">
+                              Live Recovery &amp; Verification Stream Events
+                            </span>
+                            {incidentStreamLogs
+                              .filter((ev) => ev.category === 'RECOVERY_EXECUTION' || ev.category === 'VERIFICATION')
+                              .slice(0, 6)
+                              .map((ev) => (
+                                <div key={ev.id} className="flex flex-wrap items-center gap-2">
+                                  <span className="text-slate-500 tabular-nums">{formatPreciseTimestamp(ev.timestamp)}</span>
+                                  <span className={`px-1.5 py-0.5 rounded border text-[10px] ${logSeveritySurfaceClass(ev.severity)}`}>
+                                    {ev.severity}
+                                  </span>
+                                  <span className="text-cyan-300">{ev.service}</span>
+                                  <span className="font-sans text-slate-200">{ev.message}</span>
+                                </div>
+                              ))}
                           </div>
-                        ))}
+                        )}
                       </div>
                     )}
                   </div>
@@ -937,6 +1036,46 @@ export function MissionModeView({
                         </span>
                       </div>
                     </div>
+
+                    {((latestExecution.verification.beforeLogs?.length ?? 0) > 0 ||
+                      (latestExecution.verification.afterLogs?.length ?? 0) > 0) && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="rounded-lg border border-rose-500/30 bg-[#070B14] p-3.5 space-y-2">
+                          <span className="font-mono text-[11px] text-rose-300 font-semibold block">
+                            BEFORE RECOVERY FAULT LOGS
+                          </span>
+                          <div className="space-y-1.5 font-mono text-[11px]">
+                            {(latestExecution.verification.beforeLogs ?? []).map((ev, i) => (
+                              <div key={ev.id || i} className="flex flex-wrap items-center gap-1.5 text-rose-200/90 break-words">
+                                <span className="text-slate-500 tabular-nums">{formatPreciseTimestamp(ev.timestamp)}</span>
+                                <span className={`px-1 py-0.5 rounded border text-[9px] ${logSeveritySurfaceClass(ev.severity)}`}>
+                                  {ev.severity}
+                                </span>
+                                <span className="text-cyan-300">{ev.service}</span>
+                                <span className="font-sans">{ev.message}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="rounded-lg border border-emerald-500/30 bg-[#070B14] p-3.5 space-y-2">
+                          <span className="font-mono text-[11px] text-emerald-300 font-semibold block">
+                            AFTER RECOVERY VERIFICATION LOGS
+                          </span>
+                          <div className="space-y-1.5 font-mono text-[11px]">
+                            {(latestExecution.verification.afterLogs ?? []).map((ev, i) => (
+                              <div key={ev.id || i} className="flex flex-wrap items-center gap-1.5 text-emerald-200/90 break-words">
+                                <span className="text-slate-500 tabular-nums">{formatPreciseTimestamp(ev.timestamp)}</span>
+                                <span className={`px-1 py-0.5 rounded border text-[9px] ${logSeveritySurfaceClass(ev.severity)}`}>
+                                  {ev.severity}
+                                </span>
+                                <span className="text-cyan-300">{ev.service}</span>
+                                <span className="font-sans">{ev.message}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </>

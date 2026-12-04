@@ -554,7 +554,7 @@ export default function App() {
     <div className="min-h-screen bg-[#070B14] text-slate-100 flex">
       {/* Desktop Sidebar */}
       <aside
-        className={`hidden lg:flex lg:flex-col border-r border-slate-800/90 bg-[#0B1220] shrink-0 transition-all duration-200 ${
+        className={`hidden lg:flex lg:flex-col lg:sticky lg:top-0 lg:h-screen border-r border-slate-800/90 bg-[#0B1220] shrink-0 transition-all duration-200 ${
           sidebarCollapsed ? 'lg:w-[72px]' : 'lg:w-64'
         }`}
       >
@@ -673,7 +673,7 @@ export default function App() {
               <div className="flex items-center gap-2.5">
                 <h1 className="text-sm sm:text-base font-semibold text-white truncate">{activeNavTitle}</h1>
                 <div
-                  className="hidden sm:inline-flex items-center rounded-lg border border-slate-800 bg-[#070B14] p-0.5 text-[11px] font-mono"
+                  className="hidden sm:inline-flex items-center rounded-lg border border-slate-800 bg-[#070B14] p-0.5 text-[11px] font-mono shrink-0"
                   role="group"
                   aria-label="Operating Mode Switcher"
                 >
@@ -685,12 +685,12 @@ export default function App() {
                         pushToast('info', 'Switched to DEMO MODE', 'Isolated QBite 9-service simulation active.');
                       }
                     }}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors ${
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors whitespace-nowrap ${
                       isDemoMode ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-semibold' : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    <FlaskConical className="w-3 h-3" />
-                    <span>DEMO MODE</span>
+                    <FlaskConical className="w-3 h-3 shrink-0" />
+                    <span>DEMO<span className="hidden xl:inline"> MODE</span></span>
                   </button>
                   <button
                     type="button"
@@ -700,12 +700,12 @@ export default function App() {
                         pushToast('info', 'Switched to LIVE MODE', 'Using real external integrations (if configured).');
                       }
                     }}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors ${
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors whitespace-nowrap ${
                       !isDemoMode ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold' : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    <Radio className="w-3 h-3" />
-                    <span>LIVE MODE</span>
+                    <Radio className="w-3 h-3 shrink-0" />
+                    <span>LIVE<span className="hidden xl:inline"> MODE</span></span>
                   </button>
                 </div>
               </div>
@@ -713,7 +713,7 @@ export default function App() {
           </div>
 
           {/* Global Search */}
-          <div className="relative hidden md:block flex-1 max-w-sm">
+          <div className="relative hidden md:block flex-1 min-w-0 max-w-sm">
             <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -746,14 +746,14 @@ export default function App() {
             )}
           </div>
 
-          {/* Right Controls: Mission Mode, AI Status, Notifications, Operator Menu */}
-          <div className="flex items-center gap-2.5 text-xs shrink-0">
+          {/* Right Controls: Mission Mode, Watchlist, AI Status, Notifications, Operator Menu */}
+          <div className="flex items-center gap-2 xl:gap-2.5 text-xs shrink-0">
             <button
               type="button"
               onClick={() => handleLaunchMissionMode(selectedIncidentId || incidents[0]?.id || 'INC-QB001')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-xs font-medium text-white whitespace-nowrap transition-colors"
             >
-              <Play className="w-3.5 h-3.5" />
+              <Play className="w-3.5 h-3.5 shrink-0" />
               <span className="hidden sm:inline">Mission Mode</span>
               <span className="sm:hidden">Mission</span>
             </button>
@@ -762,14 +762,19 @@ export default function App() {
               type="button"
               onClick={() => setWatchlistOpen(true)}
               title="Open Firebase Cloud Operator Watchlist"
+              aria-label={user ? `Open Cloud Watchlist (${watchlist.length})` : 'Open Firebase Cloud Operator Watchlist'}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono whitespace-nowrap transition-colors ${
                 user
                   ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:border-cyan-400'
                   : 'border-slate-800 bg-[#070B14] text-slate-300 hover:border-slate-700'
               }`}
             >
-              {user ? <Cloud className="w-3.5 h-3.5 text-cyan-400" /> : <BookmarkCheck className="w-3.5 h-3.5 text-slate-400" />}
-              <span className="hidden xl:inline">{user ? `Watchlist (${watchlist.length})` : 'Cloud Watchlist'}</span>
+              {user ? (
+                <Cloud className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              ) : (
+                <BookmarkCheck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              )}
+              <span className="hidden 2xl:inline">{user ? `Watchlist (${watchlist.length})` : 'Cloud Watchlist'}</span>
             </button>
 
             <button
@@ -870,10 +875,10 @@ export default function App() {
                     .join('')
                     .toUpperCase()}
                 </div>
-                <span className="hidden sm:inline text-xs font-medium text-slate-200 max-w-[130px] truncate">
+                <span className="hidden lg:inline text-xs font-medium text-slate-200 max-w-[105px] 2xl:max-w-[130px] truncate">
                   {operatorName}
                 </span>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               </button>
 
               {operatorMenuOpen && (

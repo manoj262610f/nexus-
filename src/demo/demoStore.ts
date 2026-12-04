@@ -9,9 +9,18 @@ import {
   analyzeDemoLogs,
   appendTelemetryPoint,
   buildDemoTicketFromIncident,
+  buildDemoVirtualServices,
   makeAuditLog,
   makeId,
 } from './demoEngines';
+import {
+  appendDemoLogSequence,
+  buildScenarioFaultLogInputs,
+  buildSimulationTickLogInputs,
+  createInitialDemoLogStream,
+  formatStreamEventsAsRawLogText,
+  makeTraceId,
+} from './demoLogEngine';
 import {
   createInitialDemoState,
   DEMO_STATE_VERSION,
@@ -38,6 +47,12 @@ class DemoSimulationStore {
       if (!raw) return null;
       const parsed = JSON.parse(raw) as DemoSimulationState;
       if (parsed && parsed.version === DEMO_STATE_VERSION && Array.isArray(parsed.incidents)) {
+        if (!Array.isArray(parsed.eventStream)) {
+          parsed.eventStream = createInitialDemoLogStream(
+            parsed.incidents,
+            parsed.lastTickAt || new Date().toISOString()
+          );
+        }
         return parsed;
       }
     } catch {
@@ -83,6 +98,17 @@ class DemoSimulationStore {
 
   public resetAll(actor = 'Demo Operator'): DemoSimulationState {
     this.state = createInitialDemoState();
+    this.state.eventStream = appendDemoLogSequence(this.state.eventStream, [
+      {
+        service: 'system-sandbox',
+        severity: 'NOTICE',
+        category: 'SYSTEM',
+        traceId: makeTraceId('RST'),
+        message: `Sandbox reset cleanly to baseline state by ${actor}.`,
+        details: { actor, services: QBITE_NINE_SERVICES.length },
+        source: 'Demo Simulation Store',
+      },
+    ]);
     this.state.auditLogs.unshift(
       makeAuditLog({
         incidentId: null,
@@ -95,10 +121,52 @@ class DemoSimulationStore {
     return this.state;
   }
 
+  public clearEventLogs(actor = 'Demo Operator'): void {
+    const s = this.getState();
+    const removedCount = s.eventStream.length;
+    s.eventStream = [];
+    s.auditLogs.unshift(
+      makeAuditLog({
+        incidentId: null,
+        eventType: 'SYSTEM_LOGS_CLEARED' as never,
+        actor,
+        description: `Cleared ${removedCount} synthetic demo event log(s) from the local buffer.`,
+        metadata: { clearedCount: removedCount, demoMode: true },
+      })
+    );
+    this.save();
+  }
+
   public stepTick(): TelemetryTimePoint {
     const s = this.getState();
     s.tickCount += 1;
     s.lastTickAt = new Date().toISOString();
+
+    const services = buildDemoVirtualServices(s);
+    const activeIncidentByService = new Map<string, Incident>();
+    for (const inc of s.incidents) {
+      if (inc.status !== 'RESOLVED' && inc.status !== 'CLOSED' && !activeIncidentByService.has(inc.affectedService)) {
+        activeIncidentByService.set(inc.affectedService, inc);
+      }
+    }
+    const degradedServices = services
+      .filter((svc) => svc.healthStatus !== 'HEALTHY')
+      .map((svc) => ({
+        id: svc.id,
+        httpCode: svc.metrics.httpCode,
+        responseTimeMs: svc.responseTimeMs,
+        errorRatePercent: svc.errorRatePercent,
+        healthStatus: svc.healthStatus,
+      }));
+
+    const tickLogs = buildSimulationTickLogInputs({
+      tickCount: s.tickCount,
+      environmentMode: s.environmentMode,
+      activeIncidentByService,
+      degradedServices,
+    });
+    s.eventStream = appendDemoLogSequence(s.eventStream, tickLogs);
+
     const point = appendTelemetryPoint(s);
     this.save();
     return point;
@@ -111,7 +179,7 @@ class DemoSimulationStore {
     affectedService?: string;
     description?: string;
     title?: string;
-  }): { incident: Incident; scenarioName: string } {
+  }): { incident: Incident; scenarioName: string; traceId: string } {
     const s = this.getState();
     const lookup = params.scenarioKeyOrIncidentId;
 
@@ -137,6 +205,7 @@ class DemoSimulationStore {
           severity: fallbackTpl.severity as IncidentSeverity,
           category: fallbackTpl.category as IncidentCategory,
           service: fallbackTpl.service,
+          correlatedService: fallbackTpl.correlatedService,
           businessImpact: fallbackTpl.businessImpact,
           technicalDescription: fallbackTpl.technicalDescription,
           syntheticLogs: fallbackTpl.syntheticLogs,
@@ -170,6 +239,7 @@ class DemoSimulationStore {
                   : 'APPLICATION'
           ) as IncidentCategory,
           service: scenarioTemplate!.service,
+          correlatedService: 'order-api',
           businessImpact: scenarioTemplate!.businessImpact,
           technicalDescription: scenarioTemplate!.technicalDescription,
           syntheticLogs: scenarioTemplate!.syntheticLogs,
@@ -201,7 +271,31 @@ class DemoSimulationStore {
           ? 'DEGRADED'
           : activeMeta.healthStatus;
 
-    const analyzed = analyzeDemoLogs(activeMeta.syntheticLogs.join('\n'));
+    const { traceId, inputs } = buildScenarioFaultLogInputs({
+      scenarioKey: activeMeta.keyLabel,
+      incidentId,
+      targetService,
+      correlatedService: activeMeta.correlatedService,
+      severity,
+      actor: params.actor,
+      description: params.description,
+      httpCode: activeMeta.httpCode,
+      responseTimeMs: activeMeta.responseTimeMs,
+      errorRatePercent: activeMeta.errorRatePercent,
+    });
+
+    const previousLength = s.eventStream.length;
+    s.eventStream = appendDemoLogSequence(s.eventStream, inputs);
+    const newlyGeneratedCount = Math.min(inputs.length, s.eventStream.length - Math.max(0, previousLength - inputs.length));
+    const injectedEvents = s.eventStream.filter((e) => e.traceId === traceId).slice(0, Math.max(newlyGeneratedCount, inputs.length));
+    const combinedRawLog = [
+      formatStreamEventsAsRawLogText(injectedEvents),
+      ...activeMeta.syntheticLogs,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const analyzed = analyzeDemoLogs(combinedRawLog);
     const incident: Incident = {
       id: incidentId,
       title: params.title || (activeMeta.isLegacy ? `[Benchmark] ${activeMeta.name}` : `[Injected] ${activeMeta.name}`),
@@ -236,14 +330,13 @@ class DemoSimulationStore {
       updatedAt: now,
     };
 
-    // Replace existing incident if standard ID, else prepend
     s.incidents = [incident, ...s.incidents.filter((i) => i.id !== incident.id)];
     s.logs = [
       {
         id: makeId('LOG'),
         incidentId: incident.id,
         sourceName: `${targetService}-injected.log`,
-        rawContent: activeMeta.syntheticLogs.join('\n'),
+        rawContent: combinedRawLog,
         parsedEntries: analyzed.parsedEntries,
         analysisSummary: analyzed.analysisSummary,
         entryCount: analyzed.parsedEntries.length,
@@ -294,7 +387,7 @@ class DemoSimulationStore {
         eventType: 'QBITE_INCIDENT_INJECTED',
         actor: params.actor,
         description: `Injected scenario ${activeMeta.keyLabel} (${activeMeta.name}) on ${targetService} (${severity}).`,
-        metadata: { scenarioKey: activeMeta.keyLabel, service: targetService, severity },
+        metadata: { scenarioKey: activeMeta.keyLabel, service: targetService, severity, traceId },
       })
     );
 
@@ -303,7 +396,7 @@ class DemoSimulationStore {
     appendTelemetryPoint(s);
     this.save();
 
-    return { incident, scenarioName: activeMeta.name };
+    return { incident, scenarioName: activeMeta.name, traceId };
   }
 }
 

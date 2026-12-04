@@ -2,6 +2,7 @@ import type {
   ApprovalStatus,
   IncidentSeverity,
   IncidentStatus,
+  LogStreamSeverity,
   RecoveryActionType,
   RiskLevel,
   ServiceHealthStatus,
@@ -21,6 +22,55 @@ export function formatTimestamp(iso: string | null | undefined): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+export function formatPreciseTimestamp(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  const ms = String(d.getMilliseconds()).padStart(3, '0');
+  return `${hh}:${mm}:${ss}.${ms}`;
+}
+
+export function logSeverityTextClass(severity: LogStreamSeverity | string): string {
+  switch (severity) {
+    case 'CRITICAL':
+      return 'text-rose-400';
+    case 'ERROR':
+      return 'text-red-400';
+    case 'WARNING':
+      return 'text-amber-400';
+    case 'NOTICE':
+      return 'text-cyan-300';
+    case 'INFO':
+      return 'text-emerald-400';
+    case 'DEBUG':
+      return 'text-slate-400';
+    default:
+      return 'text-slate-300';
+  }
+}
+
+export function logSeveritySurfaceClass(severity: LogStreamSeverity | string): string {
+  switch (severity) {
+    case 'CRITICAL':
+      return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
+    case 'ERROR':
+      return 'bg-red-500/10 text-red-300 border-red-500/35';
+    case 'WARNING':
+      return 'bg-amber-500/10 text-amber-300 border-amber-500/35';
+    case 'NOTICE':
+      return 'bg-cyan-500/10 text-cyan-300 border-cyan-500/35';
+    case 'INFO':
+      return 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30';
+    case 'DEBUG':
+      return 'bg-slate-700/30 text-slate-300 border-slate-600/40';
+    default:
+      return 'bg-slate-500/10 text-slate-300 border-slate-500/30';
+  }
 }
 
 export function formatRelativeTime(iso: string | null | undefined): string {

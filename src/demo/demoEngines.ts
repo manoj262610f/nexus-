@@ -179,10 +179,12 @@ export function buildDemoVirtualServices(state: DemoSimulationState): VirtualSer
         ? activeIncidents.filter((i) => i.affectedService === bp.id)
         : [];
     const override = state.serviceOverrides[bp.id];
-    const logCount = state.logs.filter((l) => {
+    const bundleCount = state.logs.filter((l) => {
       const inc = state.incidents.find((i) => i.id === l.incidentId);
       return inc?.affectedService === bp.id || l.rawContent.toLowerCase().includes(bp.id);
     }).length;
+    const streamCount = (state.eventStream || []).filter((ev) => ev.service === bp.id).length;
+    const logCount = bundleCount + streamCount;
 
     let healthStatus: ServiceHealthStatus = 'HEALTHY';
     let httpCode = 200;
@@ -535,19 +537,7 @@ export function buildDemoEnterpriseSnapshot(state: DemoSimulationState): Enterpr
     };
   });
 
-  const eventStream: SimulationStreamEvent[] = services.slice(0, 8).map((svc, idx) => ({
-    id: `QB-SIM-${idx + 1}`,
-    timestamp: state.lastTickAt,
-    service: svc.id,
-    severity:
-      svc.healthStatus === 'UNHEALTHY'
-        ? 'CRITICAL'
-        : svc.healthStatus === 'DEGRADED'
-          ? 'WARNING'
-          : 'INFO',
-    message: `[DEMO SIMULATION] ${svc.displayName}: ${svc.healthStatus} · ${svc.responseTimeMs}ms · ${svc.errorRatePercent}% err · ${svc.metrics.throughputRpm || 0} rpm`,
-    incidentId: svc.activeIncidentIds[0],
-  }));
+  const eventStream: SimulationStreamEvent[] = (state.eventStream || []).slice(0, 120);
 
   return {
     simulatedBanner:
@@ -800,18 +790,80 @@ export function runDemoTriage(params: {
 export function runDemoInvestigation(params: {
   incident: Incident;
   logs: DiagnosticLogRecord[];
+  streamLogs?: SimulationStreamEvent[];
   services: VirtualService[];
   runbooks: RunbookRecord[];
 }): InvestigationRecord {
-  const { incident, logs, services, runbooks } = params;
+  const { incident, logs, streamLogs = [], services, runbooks } = params;
   const now = new Date().toISOString();
   const targetSvc = services.find((s) => s.id === incident.affectedService);
   const rec = recommendDemoRunbook({ incident, logs, investigation: null, runbooks });
 
+  const connectedServices = new Set(
+    [incident.affectedService, ...(targetSvc?.upstreamIds || []), ...(targetSvc?.downstreamIds || [])].filter(
+      (id) => id && id !== 'student'
+    )
+  );
+
+  // Pull real stored stream events for this incident (chronological oldest -> newest)
+  const directIncidentEvents = streamLogs
+    .filter((ev) => ev.incidentId === incident.id)
+    .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+
+  const traceIdsForIncident = new Set(directIncidentEvents.map((e) => e.traceId).filter(Boolean));
+  const correlatedLogEvents = streamLogs
+    .filter(
+      (ev) =>
+        ev.incidentId === incident.id ||
+        (ev.traceId && traceIdsForIncident.has(ev.traceId)) ||
+        (connectedServices.has(ev.service) &&
+          (ev.severity === 'WARNING' || ev.severity === 'ERROR' || ev.severity === 'CRITICAL'))
+    )
+    .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
+    .slice(0, 30);
+
+  const chronologicalFromStream = (directIncidentEvents.length > 0 ? directIncidentEvents : correlatedLogEvents).map(
+    (ev) => ({
+      timestamp: ev.timestamp,
+      severity: ev.severity,
+      service: ev.service,
+      category: ev.category,
+      traceId: ev.traceId ?? null,
+      message: ev.message,
+    })
+  );
+
+  const chronologicalFromBundles = logs
+    .flatMap((log) =>
+      log.parsedEntries.map((entry) => ({
+        timestamp: entry.timestamp || log.createdAt,
+        severity: entry.level,
+        service: incident.affectedService,
+        category: 'LOG_BUNDLE',
+        traceId: null,
+        message: entry.message,
+      }))
+    )
+    .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+
+  const chronologicalLogSequence =
+    chronologicalFromStream.length > 0 ? chronologicalFromStream : chronologicalFromBundles;
+
+  const firstAbnormalEvent =
+    chronologicalLogSequence.find(
+      (ev) => ev.severity === 'WARNING' || ev.severity === 'ERROR' || ev.severity === 'CRITICAL'
+    ) || null;
+
   const observedEvidence: string[] = [];
+  for (const ev of chronologicalFromStream.slice(0, 8)) {
+    observedEvidence.push(`[${ev.severity}] ${ev.service}: ${ev.message}`);
+  }
   for (const log of logs.slice(0, 2)) {
     for (const entry of log.parsedEntries.slice(0, 4)) {
-      observedEvidence.push(`[${log.sourceName}] ${entry.message}`);
+      const formatted = `[${log.sourceName}] ${entry.message}`;
+      if (!observedEvidence.includes(formatted)) {
+        observedEvidence.push(formatted);
+      }
     }
   }
   if (targetSvc) {
@@ -820,25 +872,44 @@ export function runDemoInvestigation(params: {
     );
   }
 
+  const totalLogRecordsCount =
+    directIncidentEvents.length + logs.reduce((s, l) => s + l.entryCount, 0);
+
   const missingInfo: string[] = [];
-  if (logs.length === 0) missingInfo.push('No explicit operator log file uploaded; relying on synthetic simulation telemetry.');
+  if (logs.length === 0 && directIncidentEvents.length === 0) {
+    missingInfo.push(
+      'No synthetic stream logs or uploaded log bundles stored for this incident (logs may have been cleared); analysis is restricted to metric snapshots.'
+    );
+  }
   missingInfo.push('External production Firebase / live Gemini API telemetry unavailable (Demo Mode sandbox).');
 
   const isFalsePositive = incident.id === 'INC-QB006' || incident.id === 'INC-1005';
   const primaryTitle = isFalsePositive
     ? 'Transient Canary Probe Blip (No Active Service Failure)'
-    : rec.selectedRunbook
-      ? `${rec.selectedRunbook.name.replace(/ Recovery$/i, '')} on ${incident.affectedService}`
-      : `Simulated Service Anomaly on ${incident.affectedService}`;
+    : firstAbnormalEvent
+      ? `${firstAbnormalEvent.service} fault propagating from "${firstAbnormalEvent.message.slice(0, 72)}"`
+      : rec.selectedRunbook
+        ? `${rec.selectedRunbook.name.replace(/ Recovery$/i, '')} on ${incident.affectedService}`
+        : `Simulated Service Anomaly on ${incident.affectedService}`;
+
+  const evidenceSufficiency: InvestigationReport['evidenceSufficiency'] =
+    directIncidentEvents.length >= 3 || logs.length > 0
+      ? 'SUFFICIENT'
+      : chronologicalLogSequence.length > 0
+        ? 'PARTIAL'
+        : 'INSUFFICIENT';
+
+  const confidencePercent =
+    evidenceSufficiency === 'INSUFFICIENT' ? 42 : isFalsePositive ? 92 : directIncidentEvents.length >= 3 ? 89 : 76;
 
   const stages: InvestigationStage[] = [
     { step: 1, name: 'Incident Understanding', status: 'COMPLETED', detail: `Parsed ${incident.id} (${incident.severity} ${incident.category}) targeting ${incident.affectedService}.`, durationMs: 28, output: incident.title, timestamp: now },
-    { step: 2, name: 'Diagnostic Collection', status: logs.length > 0 ? 'COMPLETED' : 'WARNING', detail: `Collected ${logs.length} log bundle(s) and 12 live service metrics.`, durationMs: 31, output: `${observedEvidence.length} observed facts`, timestamp: now },
+    { step: 2, name: 'Diagnostic Collection', status: totalLogRecordsCount > 0 ? 'COMPLETED' : 'WARNING', detail: `Collected ${directIncidentEvents.length} synthetic stream event(s), ${logs.length} log bundle(s), and 12 live service metrics.`, durationMs: 31, output: `${observedEvidence.length} observed facts`, timestamp: now },
     { step: 3, name: 'Service and Environment Mapping', status: 'COMPLETED', detail: `Mapped QBite 9-service dependency graph around ${incident.affectedService}.`, durationMs: 22, output: targetSvc ? `Upstream: ${targetSvc.upstreamIds.join(', ') || 'ingress'} -> Downstream: ${targetSvc.downstreamIds.join(', ') || 'datastore'}` : incident.affectedService, timestamp: now },
     { step: 4, name: 'Evidence Gap Analysis', status: 'WARNING', detail: `Explicitly flagged ${missingInfo.length} simulated boundary / missing-evidence item(s).`, durationMs: 19, output: missingInfo[0], timestamp: now },
-    { step: 5, name: 'Evidence Evaluation', status: 'COMPLETED', detail: `Evaluated HTTP ${targetSvc?.metrics.httpCode ?? 500}, ${targetSvc?.responseTimeMs ?? 1200}ms latency, and error patterns.`, durationMs: 36, output: 'Observed facts separated from hypotheses', timestamp: now },
-    { step: 6, name: 'Root-Cause Hypothesis Generation', status: 'COMPLETED', detail: 'Generated ranked causal hypotheses without fabricating external dependencies.', durationMs: 38, output: '2 ranked hypotheses', timestamp: now },
-    { step: 7, name: 'Hypothesis Ranking', status: 'COMPLETED', detail: `Top hypothesis "${primaryTitle}" scored at ${isFalsePositive ? 92 : 87}% simulated confidence.`, durationMs: 21, output: primaryTitle, timestamp: now },
+    { step: 5, name: 'Evidence Evaluation', status: totalLogRecordsCount > 0 ? 'COMPLETED' : 'WARNING', detail: firstAbnormalEvent ? `First abnormal event at ${firstAbnormalEvent.timestamp} on ${firstAbnormalEvent.service}: ${firstAbnormalEvent.message}` : `Evaluated HTTP ${targetSvc?.metrics.httpCode ?? 500}, ${targetSvc?.responseTimeMs ?? 1200}ms latency with no log events stored.`, durationMs: 36, output: firstAbnormalEvent ? `Earliest fault: ${firstAbnormalEvent.service}` : 'Telemetry only (no logs)', timestamp: now },
+    { step: 6, name: 'Root-Cause Hypothesis Generation', status: 'COMPLETED', detail: 'Generated ranked causal hypotheses grounded strictly in stored logs and telemetry.', durationMs: 38, output: '2 ranked hypotheses', timestamp: now },
+    { step: 7, name: 'Hypothesis Ranking', status: 'COMPLETED', detail: `Top hypothesis scored at ${confidencePercent}% simulated confidence (${evidenceSufficiency} evidence).`, durationMs: 21, output: primaryTitle, timestamp: now },
     { step: 8, name: 'Diagnostic and Recovery Recommendations', status: 'COMPLETED', detail: `Matched ${rec.selectedRunbook?.id || 'RB-001'} strictly from Runbook Library.`, durationMs: 26, output: rec.selectedRunbook?.actionType || 'SIMULATED_HEALTH_CHECK', timestamp: now },
     { step: 9, name: 'Structured Investigation Report', status: 'COMPLETED', detail: 'Finalized simulated 9-stage RCA ready for plan generation & human approval.', durationMs: 17, output: 'Report ready', timestamp: now },
   ];
@@ -846,11 +917,16 @@ export function runDemoInvestigation(params: {
   const primaryHyp: RootCauseHypothesis = {
     id: `HYP-${incident.id}-1`,
     title: primaryTitle,
-    explanation: `${incident.description} Simulated telemetry on ${incident.affectedService} directly corroborates this root cause.`,
-    confidenceLabel: 'HIGH',
-    confidencePercent: isFalsePositive ? 92 : 87,
-    confidenceRationale: 'Supported by simulated error logs and live 12-metric service degradation telemetry.',
-    supportingEvidence: observedEvidence.slice(0, 3),
+    explanation: firstAbnormalEvent
+      ? `Chronological logs show earliest anomaly on ${firstAbnormalEvent.service} (${firstAbnormalEvent.severity}): "${firstAbnormalEvent.message}", propagating across ${Array.from(new Set(correlatedLogEvents.map((e) => e.service))).join(', ') || incident.affectedService}.`
+      : `No synthetic logs remained in buffer for ${incident.id}; telemetry metrics on ${incident.affectedService} indicate degradation requiring log capture.`,
+    confidenceLabel: evidenceSufficiency === 'INSUFFICIENT' ? 'LOW' : 'HIGH',
+    confidencePercent,
+    confidenceRationale:
+      totalLogRecordsCount > 0
+        ? `Grounded in ${directIncidentEvents.length} chronological stream log(s) and ${logs.length} attached log bundle(s).`
+        : 'Log buffer empty/cleared — confidence capped until new log evidence is captured.',
+    supportingEvidence: observedEvidence.slice(0, 5),
     contradictingEvidence: [],
     affectedComponents:
       incident.category === 'DATABASE'
@@ -875,25 +951,29 @@ export function runDemoInvestigation(params: {
     contributingFactors: ['Lunch peak concurrency'],
   };
 
-  const symptomCauseLinks: SymptomCauseLink[] = observedEvidence.slice(0, 3).map((fact) => ({
+  const symptomCauseLinks: SymptomCauseLink[] = observedEvidence.slice(0, 4).map((fact) => ({
     symptom: fact.slice(0, 110),
     source: `${incident.affectedService} telemetry/logs`,
     linkedCause: primaryTitle,
     classification: 'CONFIRMED_EVIDENCE',
-    confidence: 'HIGH',
+    confidence: evidenceSufficiency === 'INSUFFICIENT' ? 'LOW' : 'HIGH',
   }));
 
   const rb = rec.selectedRunbook;
   const report: InvestigationReport = {
     incidentId: incident.id,
     incidentSummary: `[Simulated Investigation] ${incident.title} — ${incident.description}`,
-    evidenceSufficiency: logs.length > 0 ? 'SUFFICIENT' : 'PARTIAL',
+    evidenceSufficiency,
     observedEvidence,
-    evidenceReferences: logs.length > 0 ? logs.map((l) => `${l.id} (${l.sourceName})`) : [`Telemetry:${incident.affectedService}`],
+    evidenceReferences: [
+      ...(directIncidentEvents.length > 0 ? [`Stream:${incident.id} (${directIncidentEvents.length} structured events)`] : []),
+      ...(logs.length > 0 ? logs.map((l) => `${l.id} (${l.sourceName})`) : []),
+      ...(directIncidentEvents.length === 0 && logs.length === 0 ? [`Telemetry:${incident.affectedService}`] : []),
+    ],
     hypotheses: [primaryHyp, secondaryHyp],
     primaryRootCause: primaryTitle,
     rootCauseExplanation: primaryHyp.explanation,
-    confidenceEstimate: `${primaryHyp.confidencePercent}% (Simulated Intelligence Estimate — No external Gemini API call)`,
+    confidenceEstimate: `${confidencePercent}% (Simulated Intelligence Estimate — No external Gemini API call)`,
     supportingEvidence: primaryHyp.supportingEvidence,
     contradictingEvidence: [],
     missingInformation: missingInfo,
@@ -931,6 +1011,9 @@ export function runDemoInvestigation(params: {
     businessImpact: rec.selectedRunbook?.expectedResults || incident.description,
     verificationCriteria: rb?.verificationCriteria || [`${incident.affectedService} returns HTTP 200 HEALTHY`],
     requiresHumanApproval: true,
+    chronologicalLogSequence,
+    firstAbnormalEvent,
+    correlatedLogEvents,
   };
 
   return {
@@ -939,13 +1022,13 @@ export function runDemoInvestigation(params: {
     provider: 'DEMO_DETERMINISTIC',
     engineName: 'NEXUS SIMULATED INTELLIGENCE ENGINE',
     modelName: 'deterministic-demo-v2 (offline)',
-    status: 'COMPLETED',
+    status: evidenceSufficiency === 'INSUFFICIENT' && logs.length === 0 ? 'INSUFFICIENT_EVIDENCE' : 'COMPLETED',
     apiStatus: 'DEMO_FALLBACK',
     apiStatusDetail: 'Simulated 9-stage RCA executed locally in Demo Mode (Gemini API disconnected).',
     fallbackUsed: true,
-    logsAnalyzedCount: logs.reduce((s, l) => s + l.entryCount, 0),
+    logsAnalyzedCount: totalLogRecordsCount,
     logBundlesCount: logs.length,
-    evidenceCompleteness: logs.length > 0 ? 'SUFFICIENT' : 'PARTIAL',
+    evidenceCompleteness: evidenceSufficiency,
     stages,
     report,
     createdAt: now,
@@ -1121,10 +1204,18 @@ export function answerDemoCopilotQuestion(params: {
       : `[Simulated Copilot Analysis] Run triage or investigation to match a runbook cleanly.`;
     if (rec?.selectedRunbook) groundedFacts.push(`${rec.selectedRunbook.id}: ${rec.selectedRunbook.name}`);
   } else if (/evidence|root cause|missing|gap|log/.test(q)) {
+    const streamForIncident = activeIncident
+      ? (state.eventStream || []).filter((ev) => ev.incidentId === activeIncident.id).slice(0, 4)
+      : [];
     if (latestInv?.report) {
       answer = `[Simulated Copilot Analysis] For ${activeIncident.id}, observed evidence: ${latestInv.report.observedEvidence.slice(0, 3).join(' | ')}. Primary root-cause hypothesis: "${latestInv.report.primaryRootCause}". Explicit gaps: ${latestInv.report.missingInformation.join('; ')}.`;
       groundedFacts.push(...latestInv.report.observedEvidence.slice(0, 3));
       missingEvidenceNote = latestInv.report.missingInformation.join('; ');
+    } else if (streamForIncident.length > 0) {
+      const sample = streamForIncident.map((ev) => `[${ev.severity}] ${ev.service}: ${ev.message}`);
+      answer = `[Simulated Copilot Analysis] Live synthetic log stream for ${activeIncident.id} contains ${streamForIncident.length} recent events (${sample.join(' | ')}). Run Simulated Investigation to rank formal root-cause hypotheses.`;
+      groundedFacts.push(...sample);
+      missingEvidenceNote = 'Run Simulated Investigation for full 9-stage causal proof.';
     } else if (incidentLogs.length > 0) {
       const sample = incidentLogs[0].parsedEntries.slice(0, 3).map((e) => e.message);
       answer = `[Simulated Copilot Analysis] Attached diagnostic evidence for ${activeIncident.id} includes ${incidentLogs[0].entryCount} log lines (${sample.join(' | ')}). Formal 9-stage RCA has not been executed yet; run Simulated Investigation for ranked hypotheses.`;
@@ -1247,9 +1338,10 @@ export function runDemoRecoveryExecution(params: {
   plan: RecoveryPlan;
   approval: ApprovalRecord;
   services: VirtualService[];
+  streamLogs?: SimulationStreamEvent[];
   simulateVerificationFailure?: boolean;
 }): { execution: ExecutionRecord; nextIncidentStatus: Incident['status'] } {
-  const { incident, plan, approval, services, simulateVerificationFailure } = params;
+  const { incident, plan, approval, services, streamLogs = [], simulateVerificationFailure } = params;
   const svc = services.find((s) => s.id === incident.affectedService);
   const beforeHttpCode = svc?.metrics.httpCode ?? incident.syntheticTelemetry?.httpCode ?? 503;
   const beforeResponseTimeMs = svc?.responseTimeMs ?? incident.syntheticTelemetry?.responseTimeMs ?? 2400;
@@ -1286,6 +1378,14 @@ export function runDemoRecoveryExecution(params: {
     };
   });
 
+  const beforeLogs = streamLogs
+    .filter(
+      (ev) =>
+        ev.incidentId === incident.id &&
+        (ev.severity === 'WARNING' || ev.severity === 'ERROR' || ev.severity === 'CRITICAL')
+    )
+    .slice(0, 6);
+
   const verification: VerificationResult = {
     beforeState,
     recoveryAction: `${plan.actionName} (SIMULATED)`,
@@ -1302,6 +1402,7 @@ export function runDemoRecoveryExecution(params: {
       ? `SIMULATED VERIFICATION PASSED: ${incident.affectedService} restored to HEALTHY baseline.`
       : `VERIFICATION FAILED: ${incident.affectedService} did not recover; incident remains ${passed ? 'RESOLVED' : 'FAILED'}.`,
     verifiedAt: completedAt,
+    beforeLogs,
   };
 
   const execution: ExecutionRecord = {

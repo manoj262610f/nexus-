@@ -442,4 +442,138 @@ test('NEXUS AI Complete Offline Demo Simulation & QBite 9-Service Sandbox Suite'
     const csvFuture = await nexusApi.exportAnalyticsCsvContent(futureFrom, '2099-12-31');
     assert.equal(csvFuture.csv.trim().split('\n').length, 1);
   });
+
+  await t.test('12. Centralized Demo Log Engine covers all 9 QBite services, enforces 500-entry cap, and emits distinct chronological traces', async () => {
+    const { QBITE_LOG_SERVICES, DEMO_LOG_RETENTION_LIMIT } = await import('../src/demo/demoLogEngine');
+    setGlobalOperatingMode('DEMO');
+    await nexusApi.resetDemoData('Log Engine Tester');
+
+    // Run 9 simulation ticks so all 9 services are covered organically
+    for (let i = 0; i < 9; i++) {
+      demoProvider.tickSimulation();
+    }
+
+    const streamRes = await nexusApi.listEventLogs({ limit: 500 });
+    assert.ok(streamRes.logs.length >= 15);
+    const seenServices = new Set(streamRes.logs.map((l) => l.service));
+    for (const svc of QBITE_LOG_SERVICES) {
+      assert.ok(seenServices.has(svc), `Expected service ${svc} in initial/tick synthetic event stream`);
+    }
+
+    // Distinct IDs across all stored stream events
+    const ids = new Set(streamRes.logs.map((l) => l.id));
+    assert.equal(ids.size, streamRes.logs.length, 'Every synthetic log entry must have a unique ID');
+
+    // Chronological ORDER_WRITE_FAILURE injection sequence
+    await nexusApi.injectQBiteScenario('INC-QB001', 'Log Tester');
+    const qb001Logs = (await nexusApi.listEventLogs({ incidentId: 'INC-QB001', limit: 100 })).logs;
+    assert.ok(qb001Logs.length >= 7);
+    const severities = new Set(qb001Logs.map((l) => l.severity));
+    assert.ok(severities.has('INFO'));
+    assert.ok(severities.has('WARNING'));
+    assert.ok(severities.has('ERROR'));
+    assert.ok(severities.has('CRITICAL'));
+    assert.ok(qb001Logs.some((l) => l.traceId && l.traceId.startsWith('TRC-')));
+
+    // Enforce 500-entry retention cap
+    for (let i = 0; i < 520; i++) {
+      demoProvider.tickSimulation();
+    }
+    const cappedRes = await nexusApi.listEventLogs({ limit: 600 });
+    assert.ok(cappedRes.totalStored <= DEMO_LOG_RETENTION_LIMIT);
+    assert.equal(cappedRes.totalStored, DEMO_LOG_RETENTION_LIMIT);
+  });
+
+  await t.test('13. Lifecycle stream logs, investigation chronological linkage, clear-logs honesty, and JSON/CSV exports', async () => {
+    setGlobalOperatingMode('DEMO');
+    await nexusApi.resetAllQBite('Lifecycle Tester');
+    await nexusApi.injectQBiteScenario('INC-QB001', 'Lifecycle Tester');
+
+    await nexusApi.runTriage('INC-QB001', 'Lifecycle Tester');
+    const inv = await nexusApi.investigateIncident('INC-QB001', 'Lifecycle Tester');
+    assert.ok((inv.report.chronologicalLogSequence?.length ?? 0) >= 5);
+    assert.ok(inv.report.firstAbnormalEvent);
+    assert.ok(['WARNING', 'ERROR', 'CRITICAL'].includes(inv.report.firstAbnormalEvent!.severity));
+
+    // Reject path logs approval block and MUST NOT emit restored INFO logs
+    const rejectedPlan = await nexusApi.createRecoveryPlan('INC-QB001', 'SIMULATED_CONNECTION_RETRY', 'Lifecycle Tester', 'RB-006');
+    await nexusApi.rejectAction(rejectedPlan.approval.id, 'Testing rejection trace', 'Lead Reviewer');
+    const afterRejectLogs = (await nexusApi.listEventLogs({ incidentId: 'INC-QB001', limit: 100 })).logs;
+    assert.ok(afterRejectLogs.some((l) => l.category === 'APPROVAL_GATE' && l.severity === 'WARNING'));
+    assert.ok(!afterRejectLogs.some((l) => l.category === 'VERIFICATION' && l.message.toLowerCase().includes('passed')));
+
+    // Approve + execute VERIFIED path emits recovery + verification restored INFO logs and before/after logs
+    const verifiedPlan = await nexusApi.createRecoveryPlan('INC-QB001', 'SIMULATED_CONNECTION_RETRY', 'Lifecycle Tester', 'RB-006');
+    await nexusApi.approveAction(verifiedPlan.approval.id, 'Approved pool drain', 'Lead Reviewer');
+    const execRes = await nexusApi.executeRecovery('INC-QB001', {
+      recoveryPlanId: verifiedPlan.recoveryPlan.id,
+      approvalId: verifiedPlan.approval.id,
+      actor: 'Lifecycle Tester',
+    });
+    assert.equal(execRes.execution.verification.passed, true);
+    assert.ok((execRes.execution.verification.beforeLogs?.length ?? 0) >= 1);
+    assert.ok((execRes.execution.verification.afterLogs?.length ?? 0) >= 1);
+
+    const postRecoveryLogs = (await nexusApi.listEventLogs({ incidentId: 'INC-QB001', limit: 100 })).logs;
+    assert.ok(postRecoveryLogs.some((l) => l.category === 'RECOVERY_EXECUTION' && l.severity === 'INFO'));
+    assert.ok(postRecoveryLogs.some((l) => l.category === 'VERIFICATION' && l.severity === 'INFO'));
+
+    // JSON & CSV export helpers
+    const jsonExport = await nexusApi.exportDemoEventLogs('json', { incidentId: 'INC-QB001' });
+    const parsedJson = JSON.parse(jsonExport.content) as Array<{ incidentId?: string }>;
+    assert.ok(Array.isArray(parsedJson) && parsedJson.length >= 5);
+    assert.ok(parsedJson.every((row) => row.incidentId === 'INC-QB001'));
+
+    const csvExport = await nexusApi.exportDemoEventLogs('csv', { incidentId: 'INC-QB001' });
+    assert.ok(csvExport.content.startsWith('id,timestamp,severity,service,category,incidentId,traceId,source,message'));
+
+    // Clearing logs + empty diagnostic logs drops investigation evidence sufficiency honestly
+    await nexusApi.clearDemoEventLogs('Lifecycle Tester');
+    const afterClear = await nexusApi.listEventLogs({ limit: 500 });
+    assert.equal(afterClear.totalStored, 0);
+
+    const custom = await nexusApi.createIncident({
+      title: 'Empty Logs Investigation Honesty Check',
+      description: 'Incident created with zero attached or stream logs.',
+      category: 'APPLICATION',
+      severity: 'MEDIUM',
+      affectedApplication: 'QBite – SVCE Smart Cafe',
+      affectedService: 'menu-api',
+      environment: 'qbite-demo-sandbox',
+      source: 'Test Harness',
+      reporter: 'Lifecycle Tester',
+    });
+    await nexusApi.clearDemoEventLogs('Lifecycle Tester');
+    const emptyInv = await nexusApi.investigateIncident(custom.incident.id, 'Lifecycle Tester');
+    assert.equal(emptyInv.report.evidenceSufficiency, 'INSUFFICIENT');
+    assert.equal(emptyInv.report.chronologicalLogSequence?.length ?? 0, 0);
+  });
+
+  await t.test('14. Strict LIVE MODE Isolation blocks synthetic demo log clearing and synthetic generation', async () => {
+    setGlobalOperatingMode('DEMO');
+    await nexusApi.injectQBiteScenario('INC-QB001', 'Isolation Prep');
+
+    // Switch to LIVE MODE and stub fetch to return an empty Firestore diagnostic logs array
+    setGlobalOperatingMode('LIVE');
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ logs: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+
+    try {
+      const liveLogs = await nexusApi.listEventLogs({ limit: 50 });
+      assert.equal(liveLogs.liveModeIsolated, true);
+      assert.equal(liveLogs.logs.length, 0);
+
+      await assert.rejects(
+        () => nexusApi.clearDemoEventLogs('Live Operator'),
+        (err: unknown) => err instanceof ApiError && err.status === 403 && err.code === 'LIVE_MODE_PROTECTED'
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+      setGlobalOperatingMode('DEMO');
+    }
+  });
 });
