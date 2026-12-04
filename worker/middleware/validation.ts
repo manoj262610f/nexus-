@@ -2,6 +2,8 @@ import type {
   IncidentCategory,
   IncidentSeverity,
   IncidentStatus,
+  QBiteOperationalEventType,
+  QBiteOperationalServiceId,
   RecoveryActionType,
   SimulationEnvironmentMode,
   SyntheticTelemetrySnapshot,
@@ -66,10 +68,16 @@ export function apiSuccessResponse<T>(data: T, status = 200, extraHeaders?: Reco
   return jsonResponse({ success: true, data, error: null, requestId: createRequestId() }, status, extraHeaders);
 }
 
-export function errorResponse(message: string, status = 400, code = 'BAD_REQUEST'): Response {
+export function errorResponse(
+  message: string,
+  status = 400,
+  code = 'BAD_REQUEST',
+  extraHeaders?: Record<string, string>
+): Response {
   return jsonResponse(
     { success: false, data: null, error: { code, message }, requestId: createRequestId() },
-    status
+    status,
+    extraHeaders
   );
 }
 
@@ -195,3 +203,274 @@ export function validateCreateIncidentBody(body: Record<string, unknown>): {
     },
   };
 }
+
+export const QBITE_EVENT_MAX_BYTES = 32_768;
+
+export const QBITE_OPERATIONAL_EVENT_TYPES: QBiteOperationalEventType[] = [
+  'ORDER_WRITE_FAILURE',
+  'ORDER_STATUS_STALL',
+  'KITCHEN_QUEUE_LAG',
+  'MENU_SYNC_MISMATCH',
+  'NOTIFICATION_DELIVERY_FAILURE',
+  'CANTEEN_SETTINGS_CHANGED',
+  'CLIENT_RUNTIME_ERROR',
+  'SERVICE_LATENCY_SPIKE',
+];
+
+export const QBITE_OPERATIONAL_SERVICES: QBiteOperationalServiceId[] = [
+  'student-portal',
+  'kitchen-portal',
+  'admin-portal',
+  'order-api',
+  'firebase-database',
+  'notification-service',
+];
+
+const QBITE_EVENT_MAX_PAST_MS = 24 * 60 * 60 * 1000;
+const QBITE_EVENT_MAX_FUTURE_MS = 5 * 60 * 1000;
+
+const PII_AND_PRIVILEGE_KEYS = new Set([
+  'email',
+  'useremail',
+  'studentemail',
+  'username',
+  'studentname',
+  'name',
+  'displayname',
+  'userid',
+  'studentuid',
+  'uid',
+  'phone',
+  'phonenumber',
+  'mobile',
+  'role',
+  'userrole',
+  'isadmin',
+  'permissions',
+  'token',
+  'idtoken',
+  'accesstoken',
+  'authorization',
+  'secret',
+  'password',
+  'authinfo',
+  'notes',
+  'address',
+  'items',
+  'orderitems',
+  'photourl',
+  'ip',
+  'ipaddress',
+]);
+
+function isForbiddenPiiOrPrivilegeKey(rawKey: string): boolean {
+  const normalized = rawKey.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (PII_AND_PRIVILEGE_KEYS.has(normalized)) return true;
+  return /(email|phone|mobile|token|secret|password|studentname|studentuid|userid|authinfo|isadmin|role)/.test(
+    normalized
+  );
+}
+
+export function scrubPiiText(input: string): string {
+  return input
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[REDACTED_EMAIL]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED_TOKEN]')
+    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_TOKEN]')
+    .replace(/(?:\+?\d{1,3}[\s.-]?)?\b\d{10}\b/g, '[REDACTED_PHONE]');
+}
+
+export type QBiteEventValidationResult =
+  | {
+      valid: true;
+      data: {
+        eventId: string;
+        eventType: QBiteOperationalEventType;
+        service: QBiteOperationalServiceId;
+        severity: IncidentSeverity;
+        occurredAt: string;
+        summary: string;
+        metrics: Record<string, string | number | boolean>;
+        strippedPiiFields: string[];
+      };
+    }
+  | {
+      valid: false;
+      status: 400 | 413;
+      code: string;
+      message: string;
+    };
+
+export function validateQBiteEventPayload(
+  rawText: string,
+  nowMs = Date.now()
+): QBiteEventValidationResult {
+  if (!rawText || !rawText.trim()) {
+    return { valid: false, status: 400, code: 'EMPTY_BODY', message: 'Request body cannot be empty.' };
+  }
+
+  const byteLen = new TextEncoder().encode(rawText).byteLength;
+  if (byteLen > QBITE_EVENT_MAX_BYTES) {
+    return {
+      valid: false,
+      status: 413,
+      code: 'PAYLOAD_TOO_LARGE',
+      message: `QBite event payload exceeds ${QBITE_EVENT_MAX_BYTES} bytes limit.`,
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { valid: false, status: 400, code: 'INVALID_JSON', message: 'Malformed JSON payload.' };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { valid: false, status: 400, code: 'INVALID_JSON', message: 'Event payload must be a JSON object.' };
+  }
+
+  const body = parsed as Record<string, unknown>;
+  const strippedPiiFields: string[] = [];
+
+  for (const key of Object.keys(body)) {
+    if (isForbiddenPiiOrPrivilegeKey(key)) {
+      strippedPiiFields.push(key);
+    }
+  }
+
+  const eventId = cleanString(body.eventId, 128);
+  if (!/^[A-Za-z0-9_.:-]{8,128}$/.test(eventId)) {
+    return {
+      valid: false,
+      status: 400,
+      code: 'INVALID_EVENT_ID',
+      message: 'eventId is required (8-128 chars: alphanumeric, _, ., :, -).',
+    };
+  }
+
+  const eventType = String(body.eventType || '').trim().toUpperCase() as QBiteOperationalEventType;
+  if (!QBITE_OPERATIONAL_EVENT_TYPES.includes(eventType)) {
+    return {
+      valid: false,
+      status: 400,
+      code: 'INVALID_EVENT_TYPE',
+      message: `Invalid eventType. Allowed: ${QBITE_OPERATIONAL_EVENT_TYPES.join(', ')}.`,
+    };
+  }
+
+  const service = String(body.service || '').trim().toLowerCase() as QBiteOperationalServiceId;
+  if (!QBITE_OPERATIONAL_SERVICES.includes(service)) {
+    return {
+      valid: false,
+      status: 400,
+      code: 'INVALID_SERVICE',
+      message: `Invalid service. Allowed: ${QBITE_OPERATIONAL_SERVICES.join(', ')}.`,
+    };
+  }
+
+  const severity = String(body.severity || '').trim().toUpperCase() as IncidentSeverity;
+  if (!INCIDENT_SEVERITIES.includes(severity)) {
+    return {
+      valid: false,
+      status: 400,
+      code: 'INVALID_SEVERITY',
+      message: `Invalid severity. Allowed: ${INCIDENT_SEVERITIES.join(', ')}.`,
+    };
+  }
+
+  const occurredAtRaw = cleanString(body.occurredAt, 64);
+  const occurredMs = Date.parse(occurredAtRaw);
+  if (
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(occurredAtRaw) ||
+    Number.isNaN(occurredMs)
+  ) {
+    return {
+      valid: false,
+      status: 400,
+      code: 'INVALID_TIMESTAMP',
+      message: 'occurredAt must be a valid ISO-8601 timestamp.',
+    };
+  }
+
+  if (occurredMs > nowMs + QBITE_EVENT_MAX_FUTURE_MS) {
+    return {
+      valid: false,
+      status: 400,
+      code: 'INVALID_TIMESTAMP',
+      message: 'occurredAt timestamp cannot be more than 5 minutes in the future.',
+    };
+  }
+
+  if (occurredMs < nowMs - QBITE_EVENT_MAX_PAST_MS) {
+    return {
+      valid: false,
+      status: 400,
+      code: 'STALE_TIMESTAMP',
+      message: 'occurredAt timestamp is older than 24 hours.',
+    };
+  }
+
+  const rawSummary = cleanString(body.summary, 300);
+  const summary = scrubPiiText(rawSummary).trim();
+  if (summary.length < 5) {
+    return {
+      valid: false,
+      status: 400,
+      code: 'INVALID_SUMMARY',
+      message: 'summary is required and must be at least 5 characters.',
+    };
+  }
+
+  const metrics: Record<string, string | number | boolean> = {};
+  if (body.metrics !== undefined) {
+    if (!body.metrics || typeof body.metrics !== 'object' || Array.isArray(body.metrics)) {
+      return {
+        valid: false,
+        status: 400,
+        code: 'INVALID_METRICS',
+        message: 'metrics must be a flat key-value object when provided.',
+      };
+    }
+
+    const entries = Object.entries(body.metrics as Record<string, unknown>);
+    if (entries.length > 25) {
+      return {
+        valid: false,
+        status: 400,
+        code: 'INVALID_METRICS',
+        message: 'metrics cannot exceed 25 fields.',
+      };
+    }
+
+    for (const [k, v] of entries) {
+      const cleanKey = cleanString(k, 60);
+      if (!cleanKey) continue;
+      if (isForbiddenPiiOrPrivilegeKey(cleanKey)) {
+        strippedPiiFields.push(`metrics.${cleanKey}`);
+        continue;
+      }
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        metrics[cleanKey] = v;
+      } else if (typeof v === 'boolean') {
+        metrics[cleanKey] = v;
+      } else if (typeof v === 'string') {
+        metrics[cleanKey] = scrubPiiText(cleanString(v, 120));
+      }
+    }
+  }
+
+  return {
+    valid: true,
+    data: {
+      eventId,
+      eventType,
+      service,
+      severity,
+      occurredAt: new Date(occurredMs).toISOString(),
+      summary,
+      metrics,
+      strippedPiiFields,
+    },
+  };
+}
+

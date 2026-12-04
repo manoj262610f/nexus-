@@ -11,6 +11,7 @@ import type {
   IntegrationStatusReport,
   InvestigationRecord,
   QBiteIntegrationMode,
+  QBiteOperationalEventRecord,
   RecoveryPlan,
   RunbookRecord,
   SimulationEnvironmentMode,
@@ -81,4 +82,24 @@ export interface StorageAdapter {
 
   listSystemEvents(limit?: number): Promise<SystemEventRecord[]>;
   addSystemEvent(event: SystemEventRecord): Promise<void>;
+
+  recordQBiteEvent(event: QBiteOperationalEventRecord): Promise<{
+    accepted: boolean;
+    duplicate: boolean;
+    event: QBiteOperationalEventRecord;
+  }>;
+  listQBiteEvents(limit?: number): Promise<QBiteOperationalEventRecord[]>;
+
+  checkAndConsumeRateLimit(params: {
+    key: string;
+    limit: number;
+    windowSeconds: number;
+    nowMs?: number;
+  }): Promise<{
+    allowed: boolean;
+    limit: number;
+    remaining: number;
+    resetAtEpochSec: number;
+    retryAfterSeconds: number;
+  }>;
 }

@@ -346,7 +346,13 @@ export const nexusApi = {
     }),
 
   testIntegration: (actor: string) =>
-    requestJson<{ ok: boolean; checks: unknown[]; integration: IntegrationStatusReport }>('/api/v1/integration/test', {
+    requestJson<{
+      ok: boolean;
+      checks: unknown[];
+      liveProbes?: { checkName: string; ok: boolean; detail: string; simulated: boolean }[];
+      liveDiagnostics?: IntegrationStatusReport['liveDiagnostics'];
+      integration: IntegrationStatusReport;
+    }>('/api/v1/integration/test', {
       method: 'POST',
       body: JSON.stringify({ actor }),
     }),

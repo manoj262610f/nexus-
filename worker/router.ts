@@ -48,6 +48,11 @@ import {
   handleTriggerLiveDemo,
   handleUpdateTicket,
 } from './handlers/ps21';
+import {
+  handleIngestQBiteEvent,
+  handleListQBiteEvents,
+  handleOptionsQBiteEvents,
+} from './handlers/qbite-events';
 import { cleanString, errorResponse, jsonResponse, parseJsonBody } from './middleware/validation';
 import type { StorageAdapter } from './services/storage';
 import type { WorkerEnv } from './types/env';
@@ -70,7 +75,7 @@ export async function handleApiRequest(
     }
 
     if (method === 'GET' && path === '/api/v1/enterprise') {
-      return await handleEnterpriseSnapshot(storage);
+      return await handleEnterpriseSnapshot(storage, env);
     }
 
     if (method === 'POST' && path === '/api/v1/enterprise/environment-mode') {
@@ -99,6 +104,12 @@ export async function handleApiRequest(
     const qbiteResetMatch = path.match(/^\/api\/v1\/qbite\/reset\/([A-Za-z0-9_-]+)$/);
     if (qbiteResetMatch && method === 'POST') {
       return await handleResetQBiteScenario(storage, decodeURIComponent(qbiteResetMatch[1]), request);
+    }
+
+    if (path === '/api/v1/qbite/events') {
+      if (method === 'OPTIONS') return await handleOptionsQBiteEvents(env, request);
+      if (method === 'POST') return await handleIngestQBiteEvent(storage, env, request);
+      if (method === 'GET') return await handleListQBiteEvents(storage, env, request, url);
     }
 
     if (method === 'GET' && path === '/api/v1/integration/status') {

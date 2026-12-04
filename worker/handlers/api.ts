@@ -158,7 +158,7 @@ export async function handleHealth(storage: StorageAdapter, env: WorkerEnv, runt
   return jsonResponse(report);
 }
 
-export async function handleEnterpriseSnapshot(storage: StorageAdapter): Promise<Response> {
+export async function handleEnterpriseSnapshot(storage: StorageAdapter, env?: WorkerEnv): Promise<Response> {
   const [environmentMode, integrationMode, incidents, executions, auditLogs, logs] = await Promise.all([
     storage.getEnvironmentMode(),
     storage.getIntegrationMode(),
@@ -168,9 +168,17 @@ export async function handleEnterpriseSnapshot(storage: StorageAdapter): Promise
     storage.listLogs(),
   ]);
 
+  let realQBiteConnected = false;
+  if (integrationMode === 'REAL_QBITE' && hasRealQBiteConfiguration(env)) {
+    const liveAdapter = new QBiteLiveAdapter(env);
+    const health = await liveAdapter.checkServiceHealth();
+    realQBiteConnected = health.ok && liveAdapter.isConnected;
+  }
+
   const enterprise = computeEnterpriseSnapshot({
     environmentMode,
     integrationMode,
+    realQBiteConnected,
     incidents,
     executions,
     auditLogs,
@@ -402,12 +410,56 @@ export async function handleResetAllQBite(storage: StorageAdapter, request: Requ
   });
 }
 
+async function getEventIngestionSummary(
+  storage: StorageAdapter
+): Promise<{ totalIngestedEvents: number; latestEventAt: string | null }> {
+  const events = await storage.listQBiteEvents(200);
+  return {
+    totalIngestedEvents: events.length,
+    latestEventAt: events[0]?.receivedAt ?? null,
+  };
+}
+
 export async function handleGetIntegrationStatus(storage: StorageAdapter, env: WorkerEnv): Promise<Response> {
-  const [activeMode, lastTestResult] = await Promise.all([
+  const [activeMode, lastTestResult, eventIngestionSummary] = await Promise.all([
     storage.getIntegrationMode(),
     storage.getLastIntegrationTest(),
+    getEventIngestionSummary(storage),
   ]);
-  const status = buildIntegrationStatusReport({ activeMode, env, lastTestResult });
+
+  if (!hasRealQBiteConfiguration(env)) {
+    const status = buildIntegrationStatusReport({
+      activeMode: 'SIMULATION',
+      env,
+      lastTestResult,
+      liveVerifiedOk: null,
+      eventIngestionSummary,
+    });
+    return jsonResponse({ integration: status });
+  }
+
+  if (activeMode === 'REAL_QBITE') {
+    const liveAdapter = new QBiteLiveAdapter(env);
+    const diag = await liveAdapter.runFullReadOnlyDiagnostics();
+    const status = buildIntegrationStatusReport({
+      activeMode: diag.ok ? 'REAL_QBITE' : 'SIMULATION',
+      env,
+      lastTestResult,
+      liveVerifiedOk: diag.ok,
+      liveError: diag.error,
+      liveDiagnostics: diag.diagnostics,
+      eventIngestionSummary,
+    });
+    return jsonResponse({ integration: status });
+  }
+
+  const status = buildIntegrationStatusReport({
+    activeMode,
+    env,
+    lastTestResult,
+    liveVerifiedOk: lastTestResult ? lastTestResult.liveAdapterConnected : null,
+    eventIngestionSummary,
+  });
   return jsonResponse({ integration: status });
 }
 
@@ -424,6 +476,7 @@ export async function handleSetIntegrationMode(
     return errorResponse('Invalid integration mode. Allowed: SIMULATION, REAL_QBITE.', 400);
   }
   const actor = cleanString(body.actor, 100) || DEFAULT_DEMO_OPERATOR;
+  const eventIngestionSummary = await getEventIngestionSummary(storage);
 
   if (requested === 'REAL_QBITE' && !hasRealQBiteConfiguration(env)) {
     const lastTestResult = await storage.getLastIntegrationTest();
@@ -431,12 +484,14 @@ export async function handleSetIntegrationMode(
       activeMode: 'SIMULATION',
       env,
       lastTestResult,
+      liveVerifiedOk: null,
+      eventIngestionSummary,
     });
     await appendAudit(
       storage,
       'INTEGRATION_MODE_CHANGED',
       actor,
-      'Attempted switch to REAL QBITE MODE blocked: live QBite API & Firebase connectors are not configured yet.',
+      'Attempted switch to REAL QBITE MODE blocked: live QBite Firebase service-account credentials are not configured yet.',
       null,
       { requestedMode: 'REAL_QBITE', activeMode: 'SIMULATION', connected: false }
     );
@@ -451,7 +506,73 @@ export async function handleSetIntegrationMode(
     );
   }
 
-  const mode = await storage.setIntegrationMode(requested);
+  if (requested === 'REAL_QBITE') {
+    const liveAdapter = new QBiteLiveAdapter(env);
+    const diag = await liveAdapter.runFullReadOnlyDiagnostics();
+    const testedAt = new Date().toISOString();
+    const updatedTestResult = {
+      testedAt,
+      simulationAdapterOk: true,
+      liveAdapterConnected: diag.ok && liveAdapter.isConnected,
+      summary: diag.ok
+        ? `Live QBite Firestore verification succeeded (${diag.probes[0]?.detail || 'OK'}).`
+        : `Live QBite Firestore verification failed: ${diag.error || 'Unknown error'}`,
+    };
+    await storage.setLastIntegrationTest(updatedTestResult);
+
+    if (!diag.ok || !liveAdapter.isConnected) {
+      await appendAudit(
+        storage,
+        'INTEGRATION_MODE_CHANGED',
+        actor,
+        `Attempted switch to REAL QBITE MODE blocked: ${diag.error || 'Live Firestore verification failed.'}`,
+        null,
+        { requestedMode: 'REAL_QBITE', activeMode: 'SIMULATION', connected: false }
+      );
+      return jsonResponse(
+        {
+          switched: false,
+          activeMode: 'SIMULATION',
+          message: `Live QBite Firestore check failed (${diag.error || 'Authentication or database error'}). Remaining in SIMULATION MODE.`,
+          integration: buildIntegrationStatusReport({
+            activeMode: 'SIMULATION',
+            env,
+            lastTestResult: updatedTestResult,
+            liveVerifiedOk: false,
+            liveError: diag.error,
+            liveDiagnostics: diag.diagnostics,
+            eventIngestionSummary,
+          }),
+        },
+        200
+      );
+    }
+
+    const mode = await storage.setIntegrationMode('REAL_QBITE');
+    await appendAudit(
+      storage,
+      'INTEGRATION_MODE_CHANGED',
+      actor,
+      `Verified live read-only Firestore connectivity and switched integration adapter mode to ${mode}.`,
+      null,
+      { activeMode: mode, connected: true, readOnly: true }
+    );
+    return jsonResponse({
+      switched: true,
+      activeMode: mode,
+      message: 'Verified read-only connection to QBite named Firestore database. Integration mode set to REAL_QBITE (read-only).',
+      integration: buildIntegrationStatusReport({
+        activeMode: mode,
+        env,
+        lastTestResult: updatedTestResult,
+        liveVerifiedOk: true,
+        liveDiagnostics: diag.diagnostics,
+        eventIngestionSummary,
+      }),
+    });
+  }
+
+  const mode = await storage.setIntegrationMode('SIMULATION');
   await appendAudit(
     storage,
     'INTEGRATION_MODE_CHANGED',
@@ -465,7 +586,13 @@ export async function handleSetIntegrationMode(
     switched: true,
     activeMode: mode,
     message: `Integration mode set to ${mode}.`,
-    integration: buildIntegrationStatusReport({ activeMode: mode, env, lastTestResult }),
+    integration: buildIntegrationStatusReport({
+      activeMode: mode,
+      env,
+      lastTestResult,
+      liveVerifiedOk: hasRealQBiteConfiguration(env) && lastTestResult ? lastTestResult.liveAdapterConnected : null,
+      eventIngestionSummary,
+    }),
   });
 }
 
@@ -477,14 +604,16 @@ export async function handleTestIntegration(
   const body = (await parseJsonBody(request)) || {};
   const actor = cleanString(body.actor, 100) || DEFAULT_DEMO_OPERATOR;
 
-  const [environmentMode, integrationMode, incidents, executions, auditLogs, logs] = await Promise.all([
-    storage.getEnvironmentMode(),
-    storage.getIntegrationMode(),
-    storage.listIncidents(),
-    storage.listExecutions(),
-    storage.listAuditLogs(),
-    storage.listLogs(),
-  ]);
+  const [environmentMode, integrationMode, incidents, executions, auditLogs, logs, eventIngestionSummary] =
+    await Promise.all([
+      storage.getEnvironmentMode(),
+      storage.getIntegrationMode(),
+      storage.listIncidents(),
+      storage.listExecutions(),
+      storage.listAuditLogs(),
+      storage.listLogs(),
+      getEventIngestionSummary(storage),
+    ]);
   const enterprise = computeEnterpriseSnapshot({
     environmentMode,
     integrationMode,
@@ -495,16 +624,22 @@ export async function handleTestIntegration(
   });
 
   const simAdapter = new QBiteSimulationAdapter();
-  const liveAdapter = new QBiteLiveAdapter();
-  const [simHealth, liveHealth] = await Promise.all([
+  const liveAdapter = new QBiteLiveAdapter(env);
+  const [simHealth, liveDiag] = await Promise.all([
     simAdapter.checkServiceHealth(enterprise.services),
-    liveAdapter.checkServiceHealth(),
+    liveAdapter.runFullReadOnlyDiagnostics(),
   ]);
+
+  const liveHealth =
+    liveDiag.probes[0] ||
+    (await liveAdapter.checkServiceHealth());
+
+  const liveConnected = liveDiag.ok && liveAdapter.isConnected;
 
   const lastTestResult = {
     testedAt: new Date().toISOString(),
     simulationAdapterOk: true,
-    liveAdapterConnected: liveAdapter.isConnected,
+    liveAdapterConnected: liveConnected,
     summary: `Simulation Adapter ready (${simHealth.detail}). Live QBite Adapter: ${liveHealth.detail}`,
   };
   await storage.setLastIntegrationTest(lastTestResult);
@@ -515,13 +650,23 @@ export async function handleTestIntegration(
     actor,
     lastTestResult.summary,
     null,
-    { simulationAdapterOk: true, liveAdapterConnected: false }
+    { simulationAdapterOk: true, liveAdapterConnected: liveConnected }
   );
 
   return jsonResponse({
     ok: true,
     checks: [simHealth, liveHealth],
-    integration: buildIntegrationStatusReport({ activeMode: integrationMode, env, lastTestResult }),
+    liveProbes: liveDiag.probes,
+    liveDiagnostics: liveDiag.diagnostics,
+    integration: buildIntegrationStatusReport({
+      activeMode: integrationMode,
+      env,
+      lastTestResult,
+      liveVerifiedOk: hasRealQBiteConfiguration(env) ? liveConnected : null,
+      liveError: liveDiag.error,
+      liveDiagnostics: liveDiag.diagnostics,
+      eventIngestionSummary,
+    }),
   });
 }
 

@@ -9,3 +9,4 @@ coverage/
 .dev.vars
 .nexus-demo-store.json
 .wrangler/
+reference/

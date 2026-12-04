@@ -88,7 +88,8 @@ export type AuditEventType =
   | 'RUNBOOK_ROLLED_BACK'
   | 'ALERT_IMPORTED'
   | 'LIVE_DEMO_TRIGGERED'
-  | 'SIMULATED_FAULT_INJECTED';
+  | 'SIMULATED_FAULT_INJECTED'
+  | 'QBITE_EVENT_INGESTED';
 
 export interface SyntheticTelemetrySnapshot {
   healthStatus?: ServiceHealthStatus;
@@ -544,23 +545,72 @@ export interface FutureRecoveryCapability {
   executionStatus: 'SIMULATION_ONLY' | 'PREPARED_DISABLED';
 }
 
+export interface QBiteLiveDiagnosticsSummary {
+  projectId: string;
+  databaseId: string;
+  canteenStatus?: string;
+  operatingHours?: string | null;
+  menuSummary?: {
+    totalItems: number;
+    availableCount: number;
+    unavailableCount: number;
+  };
+  queueSummary?: {
+    dateKey: string;
+    lastToken: number;
+  };
+  orderSummary?: {
+    todayTotal: number;
+    activeKitchenQueueCount: number;
+    byStatus: Record<string, number>;
+    avgEstimatedWaitMin: number | null;
+  };
+  notificationSummary?: {
+    totalSampled: number;
+    unreadCount: number;
+    readyAlertCount: number;
+  };
+  checkedAt: string;
+  latencyMs?: number;
+  error?: string;
+}
+
 export interface IntegrationStatusReport {
   statusMessage: string;
   activeMode: QBiteIntegrationMode;
   simulationStatus: 'ACTIVE' | 'STANDBY';
-  realQBiteStatus: 'NOT_CONNECTED';
+  realQBiteStatus: 'NOT_CONNECTED' | 'CONFIGURED_NOT_VERIFIED' | 'CONNECTED_READ_ONLY' | 'ERROR';
   realQBiteConfigured: boolean;
   connectors: {
-    apiConnector: { status: 'SIMULATED_ACTIVE' | 'NOT_CONNECTED'; endpointConfigured: boolean; detail: string };
-    firebaseConnector: { status: 'NOT_CONNECTED'; collectionMappingReady: boolean; detail: string };
-    permissions: { status: 'NOT_PROVISIONED'; requiredScopes: string[] };
+    apiConnector: {
+      status: 'SIMULATED_ACTIVE' | 'NOT_CONNECTED' | 'DIRECT_FIRESTORE_MODE';
+      endpointConfigured: boolean;
+      detail: string;
+    };
+    firebaseConnector: {
+      status: 'NOT_CONNECTED' | 'CONFIGURED_NOT_VERIFIED' | 'CONNECTED_READ_ONLY' | 'ERROR';
+      collectionMappingReady: boolean;
+      detail: string;
+    };
+    permissions: {
+      status: 'NOT_PROVISIONED' | 'READ_ONLY_IAM_CONFIGURED';
+      requiredScopes: string[];
+    };
     lastSync: string | null;
   };
   architectureLayers: { layer: string; component: string; state: string; detail: string }[];
   configurationChecklist: { id: string; item: string; completed: boolean; detail: string }[];
-  domainMappings: { domain: string; fields: string[]; externalSchemaAssumed: false; note: string }[];
+  domainMappings: { domain: string; fields: string[]; externalSchemaAssumed: boolean; note: string }[];
   readOnlyMonitoringCapabilities: { capability: string; targetService: string; status: string }[];
   futureRecoveryActions: FutureRecoveryCapability[];
+  liveDiagnostics?: QBiteLiveDiagnosticsSummary | null;
+  eventIngestion?: {
+    endpoint: '/api/v1/qbite/events';
+    authMethods: ('FIREBASE_ID_TOKEN' | 'HMAC_SHA256')[];
+    hmacConfigured: boolean;
+    totalIngestedEvents: number;
+    latestEventAt: string | null;
+  };
   lastTestResult: {
     testedAt: string;
     simulationAdapterOk: boolean;
@@ -818,4 +868,40 @@ export interface ScorecardMetrics {
   ticketsByStatus: { status: string; count: number }[];
   runbookCoverage: { runbookId: string; name: string; matchedCount: number }[];
 }
+
+export type QBiteOperationalEventType =
+  | 'ORDER_WRITE_FAILURE'
+  | 'ORDER_STATUS_STALL'
+  | 'KITCHEN_QUEUE_LAG'
+  | 'MENU_SYNC_MISMATCH'
+  | 'NOTIFICATION_DELIVERY_FAILURE'
+  | 'CANTEEN_SETTINGS_CHANGED'
+  | 'CLIENT_RUNTIME_ERROR'
+  | 'SERVICE_LATENCY_SPIKE';
+
+export type QBiteOperationalServiceId =
+  | 'student-portal'
+  | 'kitchen-portal'
+  | 'admin-portal'
+  | 'order-api'
+  | 'firebase-database'
+  | 'notification-service';
+
+export type QBiteEventAuthMethod = 'FIREBASE_ID_TOKEN' | 'HMAC_SHA256';
+
+export interface QBiteOperationalEventRecord {
+  ingestId: string;
+  eventId: string;
+  sourceId: string;
+  authMethod: QBiteEventAuthMethod;
+  eventType: QBiteOperationalEventType;
+  service: QBiteOperationalServiceId;
+  severity: IncidentSeverity;
+  occurredAt: string;
+  receivedAt: string;
+  summary: string;
+  metrics: Record<string, string | number | boolean>;
+  simulated: false;
+}
+
 

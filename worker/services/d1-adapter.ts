@@ -11,6 +11,7 @@ import type {
   IntegrationStatusReport,
   InvestigationRecord,
   QBiteIntegrationMode,
+  QBiteOperationalEventRecord,
   RecoveryPlan,
   RunbookRecord,
   SimulationEnvironmentMode,
@@ -239,6 +240,23 @@ function mapTicketRow(row: Record<string, unknown>): ITTicket {
     activityHistory: JSON.parse(String(row.activity_history_json || '[]')),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
+  };
+}
+
+function mapQBiteEventRow(row: Record<string, unknown>): QBiteOperationalEventRecord {
+  return {
+    ingestId: String(row.ingest_id),
+    eventId: String(row.event_id),
+    sourceId: String(row.source_id),
+    authMethod: row.auth_method as QBiteOperationalEventRecord['authMethod'],
+    eventType: row.event_type as QBiteOperationalEventRecord['eventType'],
+    service: row.service as QBiteOperationalEventRecord['service'],
+    severity: row.severity as QBiteOperationalEventRecord['severity'],
+    occurredAt: String(row.occurred_at),
+    receivedAt: String(row.received_at),
+    summary: String(row.summary),
+    metrics: JSON.parse(String(row.metrics_json || '{}')),
+    simulated: false,
   };
 }
 
@@ -968,5 +986,141 @@ export class D1StorageAdapter implements StorageAdapter {
       .prepare('INSERT INTO system_events (id, component, severity, message, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .bind(event.id, event.component, event.severity, event.message, JSON.stringify(event.details), event.createdAt)
       .run();
+  }
+
+  public async recordQBiteEvent(event: QBiteOperationalEventRecord): Promise<{
+    accepted: boolean;
+    duplicate: boolean;
+    event: QBiteOperationalEventRecord;
+  }> {
+    const existing = await this.db
+      .prepare('SELECT * FROM qbite_events WHERE source_id = ? AND event_id = ?')
+      .bind(event.sourceId, event.eventId)
+      .first();
+
+    if (existing) {
+      return {
+        accepted: false,
+        duplicate: true,
+        event: mapQBiteEventRow(existing),
+      };
+    }
+
+    const res = await this.db
+      .prepare(
+        `INSERT OR IGNORE INTO qbite_events (ingest_id, event_id, source_id, auth_method, event_type, service, severity, occurred_at, received_at, summary, metrics_json, simulated)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+      )
+      .bind(
+        event.ingestId,
+        event.eventId,
+        event.sourceId,
+        event.authMethod,
+        event.eventType,
+        event.service,
+        event.severity,
+        event.occurredAt,
+        event.receivedAt,
+        event.summary,
+        JSON.stringify(event.metrics)
+      )
+      .run();
+
+    const changes = Number((res.meta as { changes?: number } | undefined)?.changes ?? 1);
+    if (changes === 0) {
+      const raced = await this.db
+        .prepare('SELECT * FROM qbite_events WHERE source_id = ? AND event_id = ?')
+        .bind(event.sourceId, event.eventId)
+        .first();
+      return {
+        accepted: false,
+        duplicate: true,
+        event: raced ? mapQBiteEventRow(raced) : event,
+      };
+    }
+
+    return {
+      accepted: true,
+      duplicate: false,
+      event,
+    };
+  }
+
+  public async listQBiteEvents(limit = 50): Promise<QBiteOperationalEventRecord[]> {
+    const safeLimit = Math.max(1, Math.min(200, Math.round(limit)));
+    const res = await this.db
+      .prepare('SELECT * FROM qbite_events ORDER BY received_at DESC LIMIT ?')
+      .bind(safeLimit)
+      .all();
+    return res.results.map(mapQBiteEventRow);
+  }
+
+  public async checkAndConsumeRateLimit(params: {
+    key: string;
+    limit: number;
+    windowSeconds: number;
+    nowMs?: number;
+  }): Promise<{
+    allowed: boolean;
+    limit: number;
+    remaining: number;
+    resetAtEpochSec: number;
+    retryAfterSeconds: number;
+  }> {
+    const nowMs = params.nowMs ?? Date.now();
+    const safeLimit = Math.max(1, Math.round(params.limit));
+    const windowMs = Math.max(1, Math.round(params.windowSeconds)) * 1000;
+    const nowIso = new Date(nowMs).toISOString();
+
+    const upsertStmt = this.db
+      .prepare(
+        `INSERT INTO rate_limits (rate_key, window_start_ms, request_count, updated_at)
+         VALUES (?, ?, 1, ?)
+         ON CONFLICT(rate_key) DO UPDATE SET
+           request_count = CASE
+             WHEN (? - rate_limits.window_start_ms) >= ? THEN 1
+             ELSE rate_limits.request_count + 1
+           END,
+           window_start_ms = CASE
+             WHEN (? - rate_limits.window_start_ms) >= ? THEN ?
+             ELSE rate_limits.window_start_ms
+           END,
+           updated_at = excluded.updated_at`
+      )
+      .bind(
+        params.key,
+        nowMs,
+        nowIso,
+        nowMs,
+        windowMs,
+        nowMs,
+        windowMs,
+        nowMs
+      );
+
+    const selectStmt = this.db
+      .prepare('SELECT window_start_ms, request_count FROM rate_limits WHERE rate_key = ?')
+      .bind(params.key);
+
+    const batchResults = (await this.db.batch([upsertStmt, selectStmt])) as unknown[];
+    const selectRes = batchResults[1] as {
+      results?: { window_start_ms: number; request_count: number }[];
+    };
+    const row = selectRes?.results?.[0];
+
+    const windowStartMs = Number(row?.window_start_ms ?? nowMs);
+    const count = Number(row?.request_count ?? 1);
+    const resetMs = windowStartMs + windowMs;
+    const resetAtEpochSec = Math.ceil(resetMs / 1000);
+    const retryAfterSeconds = Math.max(1, Math.ceil((resetMs - nowMs) / 1000));
+    const remaining = Math.max(0, safeLimit - count);
+
+    return {
+      allowed: count <= safeLimit,
+      limit: safeLimit,
+      remaining,
+      resetAtEpochSec,
+      retryAfterSeconds,
+    };
   }
 }

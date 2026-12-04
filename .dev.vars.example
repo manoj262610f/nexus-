@@ -2,3 +2,17 @@
 GEMINI_API_KEY="YOUR_GEMINI_API_KEY"
 ENVIRONMENT="development"
 APP_MODE="cloudflare-worker"
+
+# QBite Read-Only Firestore Service Account (server-side only, never expose to frontend)
+QBITE_FIREBASE_PROJECT_ID="hypnic-factor-nlcf1"
+QBITE_FIREBASE_DATABASE_ID="ai-studio-6a32d158-9da5-4a95-8048-53f9ee9259ff"
+QBITE_FIREBASE_CLIENT_EMAIL="YOUR_READONLY_SERVICE_ACCOUNT_EMAIL"
+QBITE_FIREBASE_PRIVATE_KEY="YOUR_PKCS8_PRIVATE_KEY"
+
+# Server-only QBite Push Event Ingestion HMAC Secret (never expose to frontend)
+QBITE_EVENT_INGEST_SECRET=""
+QBITE_ALLOWED_ORIGINS="https://qbite-svce-cafe.manojreddy8022.workers.dev"
+NEXUS_OPS_TOKEN=""
+NEXUS_ADMIN_EMAILS=""
+QBITE_RATE_LIMIT_IP_MAX="60"
+QBITE_RATE_LIMIT_USER_MAX="30"

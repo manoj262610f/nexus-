@@ -6,7 +6,8 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application"
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
   },
   "d1_databases": [
     {
@@ -18,6 +19,11 @@
   "vars": {
     "ENVIRONMENT": "production",
     "STORAGE_MODE": "cloudflare-d1",
-    "GEMINI_MODEL": "gemini-4-hydrogen"
+    "GEMINI_MODEL": "gemini-4-hydrogen",
+    "QBITE_FIREBASE_PROJECT_ID": "hypnic-factor-nlcf1",
+    "QBITE_FIREBASE_DATABASE_ID": "ai-studio-6a32d158-9da5-4a95-8048-53f9ee9259ff",
+    "QBITE_ALLOWED_ORIGINS": "https://qbite-svce-cafe.manojreddy8022.workers.dev",
+    "QBITE_RATE_LIMIT_IP_MAX": "60",
+    "QBITE_RATE_LIMIT_USER_MAX": "30"
   }
 }

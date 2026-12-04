@@ -105,6 +105,17 @@ export async function createServerApp(httpServer?: http.Server) {
       GEMINI_MODEL: process.env.GEMINI_MODEL || 'gemini-4-hydrogen',
       ENVIRONMENT: isProductionBuildMode() ? 'aistudio-preview' : 'aistudio-development',
       STORAGE_MODE: 'demo-adapter',
+      QBITE_API_BASE_URL: process.env.QBITE_API_BASE_URL,
+      QBITE_FIREBASE_PROJECT_ID: process.env.QBITE_FIREBASE_PROJECT_ID,
+      QBITE_FIREBASE_DATABASE_ID: process.env.QBITE_FIREBASE_DATABASE_ID,
+      QBITE_FIREBASE_CLIENT_EMAIL: process.env.QBITE_FIREBASE_CLIENT_EMAIL,
+      QBITE_FIREBASE_PRIVATE_KEY: process.env.QBITE_FIREBASE_PRIVATE_KEY,
+      QBITE_EVENT_INGEST_SECRET: process.env.QBITE_EVENT_INGEST_SECRET,
+      QBITE_ALLOWED_ORIGINS: process.env.QBITE_ALLOWED_ORIGINS,
+      NEXUS_OPS_TOKEN: process.env.NEXUS_OPS_TOKEN,
+      NEXUS_ADMIN_EMAILS: process.env.NEXUS_ADMIN_EMAILS,
+      QBITE_RATE_LIMIT_IP_MAX: process.env.QBITE_RATE_LIMIT_IP_MAX,
+      QBITE_RATE_LIMIT_USER_MAX: process.env.QBITE_RATE_LIMIT_USER_MAX,
     };
 
     const webResponse = await handleApiRequest(webRequest, storage, workerEnv, 'Node/Express Preview Adapter');

@@ -268,3 +268,34 @@ CREATE TABLE IF NOT EXISTS tickets (
 
 CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status);
 CREATE INDEX IF NOT EXISTS idx_tickets_priority ON tickets(priority);
+
+-- 13. Ingested QBite Operational Events (Stage 3B Push Ingestion)
+CREATE TABLE IF NOT EXISTS qbite_events (
+  ingest_id TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  auth_method TEXT NOT NULL CHECK (auth_method IN ('FIREBASE_ID_TOKEN', 'HMAC_SHA256')),
+  event_type TEXT NOT NULL,
+  service TEXT NOT NULL,
+  severity TEXT NOT NULL CHECK (severity IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+  occurred_at TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  metrics_json TEXT NOT NULL DEFAULT '{}',
+  simulated INTEGER NOT NULL DEFAULT 0 CHECK (simulated = 0),
+  UNIQUE (source_id, event_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_qbite_events_received ON qbite_events(received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_qbite_events_service ON qbite_events(service);
+
+-- 14. Persistent Window Rate Limits (Production D1 multi-isolate rate limiting)
+CREATE TABLE IF NOT EXISTS rate_limits (
+  rate_key TEXT PRIMARY KEY,
+  window_start_ms INTEGER NOT NULL,
+  request_count INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_rate_limits_updated ON rate_limits(updated_at);
+

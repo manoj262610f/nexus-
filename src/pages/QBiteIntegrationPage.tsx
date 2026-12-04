@@ -66,8 +66,13 @@ export function QBiteIntegrationPage({ operatorName, onRefreshShell, onToast }: 
     try {
       const res = await nexusApi.testIntegration(operatorName);
       setReport(res.integration);
+      const simCheck = Array.isArray(res.checks) ? res.checks.slice(0, 1) : [];
+      const combined =
+        Array.isArray(res.liveProbes) && res.liveProbes.length > 0
+          ? [...simCheck, ...res.liveProbes]
+          : res.checks || [];
       setLastChecks(
-        (res.checks || []) as { checkName: string; ok: boolean; detail: string; simulated: boolean }[]
+        combined as { checkName: string; ok: boolean; detail: string; simulated: boolean }[]
       );
       onToast('info', 'Integration Self-Test Completed', res.integration.lastTestResult?.summary);
     } catch (err) {
@@ -88,17 +93,42 @@ export function QBiteIntegrationPage({ operatorName, onRefreshShell, onToast }: 
   return (
     <div className="space-y-6">
       {/* Explicit Notice Banner */}
-      <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div
+        className={`rounded-xl border p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+          report.realQBiteStatus === 'CONNECTED_READ_ONLY'
+            ? 'border-emerald-500/40 bg-emerald-500/10'
+            : report.realQBiteStatus === 'ERROR'
+              ? 'border-rose-500/40 bg-rose-500/10'
+              : 'border-amber-500/40 bg-amber-500/10'
+        }`}
+      >
         <div className="flex items-start gap-3">
-          <PlugZap className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+          <PlugZap
+            className={`w-5 h-5 shrink-0 mt-0.5 ${
+              report.realQBiteStatus === 'CONNECTED_READ_ONLY'
+                ? 'text-emerald-400'
+                : report.realQBiteStatus === 'ERROR'
+                  ? 'text-rose-400'
+                  : 'text-amber-400'
+            }`}
+          />
           <div className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-amber-300">
+            <div
+              className={`flex flex-wrap items-center gap-2 text-xs font-mono ${
+                report.realQBiteStatus === 'CONNECTED_READ_ONLY'
+                  ? 'text-emerald-300'
+                  : report.realQBiteStatus === 'ERROR'
+                    ? 'text-rose-300'
+                    : 'text-amber-300'
+              }`}
+            >
               <span>QBITE INTEGRATION READINESS · LAYERED ADAPTER ARCHITECTURE</span>
             </div>
             <h2 className="text-base sm:text-lg font-semibold text-white">{report.statusMessage}</h2>
-            <p className="text-xs text-amber-100/80">
-              Live external Firebase and QBite API credentials remain intentionally disconnected until final integration
-              sign-off.
+            <p className="text-xs text-slate-200/80">
+              {report.realQBiteStatus === 'CONNECTED_READ_ONLY'
+                ? 'Read-only Firestore telemetry access verified on named database. Live writes and automated recovery remain disabled.'
+                : 'Read-only Firestore connector awaits valid server-side service-account credentials. Live writes and order modifications remain disabled.'}
             </p>
           </div>
         </div>
@@ -120,7 +150,7 @@ export function QBiteIntegrationPage({ operatorName, onRefreshShell, onToast }: 
           <div>
             <h3 className="text-sm font-semibold text-white">Environment Adapter Mode</h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Switch between synthetic simulation data and prepared live QBite connection (blocked until configured).
+              Switch between synthetic simulation data and verified read-only live QBite Firestore connection (blocked until verified).
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -134,15 +164,19 @@ export function QBiteIntegrationPage({ operatorName, onRefreshShell, onToast }: 
                   : 'border-slate-700 bg-[#070B14] text-slate-300'
               }`}
             >
-              SIMULATION MODE · ACTIVE
+              SIMULATION MODE · {report.simulationStatus}
             </button>
             <button
               type="button"
               disabled={switchingMode}
               onClick={() => void handleModeSwitch('REAL_QBITE')}
-              className="px-4 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:border-amber-500/40 text-xs font-mono text-slate-400"
+              className={`px-4 py-2 rounded-lg border text-xs font-mono transition-colors ${
+                report.activeMode === 'REAL_QBITE'
+                  ? 'border-emerald-500 bg-emerald-500/15 text-emerald-200 font-semibold'
+                  : 'border-slate-700 bg-[#070B14] hover:border-amber-500/40 text-slate-400'
+              }`}
             >
-              REAL QBITE MODE · NOT CONNECTED YET
+              REAL QBITE MODE · {report.realQBiteStatus}
             </button>
           </div>
         </div>
@@ -150,20 +184,38 @@ export function QBiteIntegrationPage({ operatorName, onRefreshShell, onToast }: 
         {/* Connector Cards */}
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 text-xs pt-2 border-t border-slate-800">
           <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3.5 space-y-1">
-            <span className="text-slate-400">QBite API Connector</span>
+            <span className="text-slate-400">QBite Transport Mode</span>
             <p className="font-mono font-semibold text-cyan-400">{report.connectors.apiConnector.status}</p>
             <p className="text-slate-400 text-[11px]">{report.connectors.apiConnector.detail}</p>
           </div>
           <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3.5 space-y-1">
             <span className="text-slate-400">Firebase Connector</span>
-            <p className="font-mono font-semibold text-amber-400">{report.connectors.firebaseConnector.status}</p>
+            <p
+              className={`font-mono font-semibold ${
+                report.connectors.firebaseConnector.status === 'CONNECTED_READ_ONLY'
+                  ? 'text-emerald-400'
+                  : report.connectors.firebaseConnector.status === 'ERROR'
+                    ? 'text-rose-400'
+                    : 'text-amber-400'
+              }`}
+            >
+              {report.connectors.firebaseConnector.status}
+            </p>
             <p className="text-slate-400 text-[11px]">{report.connectors.firebaseConnector.detail}</p>
           </div>
           <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3.5 space-y-1">
             <span className="text-slate-400">Permissions &amp; Scopes</span>
-            <p className="font-mono font-semibold text-amber-400">{report.connectors.permissions.status}</p>
+            <p
+              className={`font-mono font-semibold ${
+                report.connectors.permissions.status === 'READ_ONLY_IAM_CONFIGURED'
+                  ? 'text-emerald-400'
+                  : 'text-amber-400'
+              }`}
+            >
+              {report.connectors.permissions.status}
+            </p>
             <p className="text-slate-400 text-[11px]">
-              {report.connectors.permissions.requiredScopes.length} least-privilege scopes defined
+              {report.connectors.permissions.requiredScopes.length} least-privilege read-only rules defined
             </p>
           </div>
           <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3.5 space-y-1">
@@ -171,7 +223,7 @@ export function QBiteIntegrationPage({ operatorName, onRefreshShell, onToast }: 
             <p className="font-mono font-semibold text-slate-300">
               {report.connectors.lastSync || 'NO LIVE SYNC YET'}
             </p>
-            <p className="text-slate-400 text-[11px]">Simulated data cleanly isolated from live production</p>
+            <p className="text-slate-400 text-[11px]">Read-only telemetry strictly isolated from writes and student PII</p>
           </div>
         </div>
 
@@ -214,7 +266,11 @@ export function QBiteIntegrationPage({ operatorName, onRefreshShell, onToast }: 
                 </div>
                 <span
                   className={`font-mono text-[11px] shrink-0 ${
-                    layer.state === 'PREPARED_NOT_CONNECTED' ? 'text-amber-400' : 'text-emerald-400'
+                    layer.state === 'ERROR'
+                      ? 'text-rose-400'
+                      : layer.state === 'PREPARED_NOT_CONNECTED' || layer.state === 'CONFIGURED_NOT_VERIFIED'
+                        ? 'text-amber-400'
+                        : 'text-emerald-400'
                   }`}
                 >
                   {layer.state}
@@ -253,9 +309,9 @@ export function QBiteIntegrationPage({ operatorName, onRefreshShell, onToast }: 
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Database className="w-4 h-4 text-cyan-400" />
-              <h3 className="text-sm font-semibold text-white">Prepared Domain Contracts (Schema-Agnostic)</h3>
+              <h3 className="text-sm font-semibold text-white">Verified QBite Firestore Domain Contracts (Read-Only, Zero PII)</h3>
             </div>
-            <span className="text-[11px] font-mono text-slate-400">NO EXTERNAL COLLECTION ASSUMED</span>
+            <span className="text-[11px] font-mono text-slate-400">NAMED DATABASE PROJECTION</span>
           </div>
           <div className="space-y-2.5 text-xs">
             {report.domainMappings.map((dm) => (

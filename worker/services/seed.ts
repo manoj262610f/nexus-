@@ -14,6 +14,7 @@ import type {
   InvestigationRecord,
   QBiteBusinessPersona,
   QBiteIntegrationMode,
+  QBiteOperationalEventRecord,
   RecoveryPlan,
   RunbookRecord,
   ServiceDependencyEdge,
@@ -47,6 +48,7 @@ export interface SeedBundle {
   runbooks: RunbookRecord[];
   triageResults: AITriageResult[];
   tickets: ITTicket[];
+  qbiteEvents?: QBiteOperationalEventRecord[];
 }
 
 export const QBITE_TOPOLOGY: ServiceDependencyEdge[] = [
@@ -1251,6 +1253,7 @@ export async function createDemoSeedBundle(): Promise<SeedBundle> {
     runbooks,
     triageResults,
     tickets,
+    qbiteEvents: [],
   };
 }
 
@@ -1362,12 +1365,20 @@ QBITE_SERVICE_META[1].tier = 'Application';
 export function computeEnterpriseSnapshot(params: {
   environmentMode: SimulationEnvironmentMode;
   integrationMode?: QBiteIntegrationMode;
+  realQBiteConnected?: boolean;
   incidents: Incident[];
   executions: ExecutionRecord[];
   auditLogs: AuditLogRecord[];
   logs?: DiagnosticLogRecord[];
 }): EnterpriseSnapshot {
-  const { environmentMode, integrationMode = 'SIMULATION', incidents, executions, logs = [] } = params;
+  const {
+    environmentMode,
+    integrationMode = 'SIMULATION',
+    realQBiteConnected = false,
+    incidents,
+    executions,
+    logs = [],
+  } = params;
   const nowIso = new Date().toISOString();
 
   const activeQB001 = incidents.some((i) => i.id === 'INC-QB001' && i.status !== 'RESOLVED' && i.status !== 'CLOSED');
@@ -1667,8 +1678,8 @@ export function computeEnterpriseSnapshot(params: {
     businessDescription:
       'QBite – SVCE Smart Cafe is a smart campus cafeteria platform enabling students to browse menus and place food orders, kitchen staff to prepare and mark orders ready, and administrators to manage menus, pricing, and availability.',
     environmentMode,
-    integrationMode,
-    realQBiteConnected: false,
+    integrationMode: realQBiteConnected ? integrationMode : 'SIMULATION',
+    realQBiteConnected,
     businessPersonas: QBITE_PERSONAS,
     workflows,
     services,
