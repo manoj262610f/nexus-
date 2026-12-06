@@ -31,6 +31,7 @@ import { MissionModeView } from './components/MissionModeView';
 import { ToastContainer, type ToastMessage } from './components/Toast';
 import { useOperatingMode } from './context/OperatingModeContext';
 import { demoStore } from './demo/demoStore';
+import { formatFirebaseAuthError } from './firebase/authError';
 import { useFirebase } from './firebase/FirebaseProvider';
 import { subscribeNexusRealtime } from './firebase/nexusRealtimeService';
 import {
@@ -167,6 +168,7 @@ export default function App() {
   const [tickets, setTickets] = useState<ITTicket[]>([]);
   const [loading, setLoading] = useState(true);
   const [backendAuthError, setBackendAuthError] = useState<string | null>(null);
+  const [authBannerError, setAuthBannerError] = useState<string | null>(null);
 
   const [globalSearch, setGlobalSearch] = useState('');
   const [searchResults, setSearchResults] = useState<Incident[]>([]);
@@ -908,11 +910,16 @@ export default function App() {
                           setOperatorMenuOpen(false);
                           void signInWithGoogle()
                             .then((u) => {
-                              if (u) pushToast('success', 'Signed in with Google', u.email || undefined);
+                              if (u) {
+                                setAuthBannerError(null);
+                                pushToast('success', 'Signed in with Google', u.email || undefined);
+                              }
                             })
-                            .catch((err) =>
-                              pushToast('error', 'Google sign-in failed', err instanceof Error ? err.message : undefined)
-                            );
+                            .catch((err) => {
+                              const formatted = formatFirebaseAuthError(err);
+                              setAuthBannerError(formatted.message);
+                              pushToast('error', formatted.title, formatted.message);
+                            });
                         }}
                         className="w-full text-left px-2.5 py-2 rounded-lg text-xs text-cyan-300 hover:bg-slate-800/70 flex items-center gap-2"
                       >
@@ -1069,11 +1076,15 @@ export default function App() {
               <div className="text-amber-200 space-y-0.5">
                 <p className="font-semibold text-amber-100">LIVE MODE Disconnected — External Integration Not Connected</p>
                 <p className="text-amber-200/80">{backendAuthError}</p>
+                {authBannerError && (
+                  <p className="text-rose-300 pt-1 select-all">{authBannerError}</p>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
+                    setAuthBannerError(null);
                     setMode('DEMO');
                     pushToast('info', 'Switched to DEMO MODE', 'Local QBite simulation restored cleanly.');
                   }}
@@ -1085,7 +1096,20 @@ export default function App() {
                 {!user && (
                   <button
                     type="button"
-                    onClick={() => void signInWithGoogle()}
+                    onClick={() => {
+                      setAuthBannerError(null);
+                      void signInWithGoogle()
+                        .then((u) => {
+                          if (u) {
+                            pushToast('success', 'Signed in with Google', u.email || undefined);
+                          }
+                        })
+                        .catch((err) => {
+                          const formatted = formatFirebaseAuthError(err);
+                          setAuthBannerError(formatted.message);
+                          pushToast('error', formatted.title, formatted.message);
+                        });
+                    }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-medium"
                   >
                     <LogIn className="w-3.5 h-3.5" />

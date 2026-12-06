@@ -40,6 +40,7 @@ export default defineConfig(() => {
     },
     server: {
       host: '0.0.0.0',
+      port: 3000,
       allowedHosts: true as const,
       ws: disableHmr ? (false as const) : { path: '/__vite_hmr' },
       hmr: !disableHmr,

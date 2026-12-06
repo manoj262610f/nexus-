@@ -1,14 +1,28 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDocFromServer,
+  getDocsFromServer,
+  getFirestore,
+  limit,
+  query,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  runReadOnlyFirestoreDiagnostic,
+  type FirestoreReadinessReport,
+} from './readinessDiagnostic';
 
 const app = initializeApp(firebaseConfig);
 
 const viteEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
 
 export const NEXUS_FIRESTORE_DATABASE_ID =
-  viteEnv?.VITE_NEXUS_FIREBASE_DATABASE_ID || firebaseConfig.firestoreDatabaseId || 'ai-studio-nexus';
+  viteEnv?.VITE_NEXUS_FIREBASE_DATABASE_ID ||
+  firebaseConfig.firestoreDatabaseId ||
+  'ai-studio-nexus-73f06e1c-b98d-46f6-97bb-34881026e5c2';
 
 export const db = getFirestore(app, NEXUS_FIRESTORE_DATABASE_ID);
 export const auth = getAuth(app);
@@ -21,15 +35,33 @@ export const firebaseMetadata = {
   firestoreDatabaseId: NEXUS_FIRESTORE_DATABASE_ID,
 };
 
+export async function runLiveFirebaseClientDiagnostic(): Promise<FirestoreReadinessReport> {
+  return runReadOnlyFirestoreDiagnostic({
+    projectId: firebaseMetadata.projectId,
+    databaseId: firebaseMetadata.firestoreDatabaseId,
+    currentUser: auth.currentUser,
+    adapter: {
+      getDocFromServer: async (collectionName: string, docId: string) => {
+        const snap = await getDocFromServer(doc(db, collectionName, docId));
+        return { exists: snap.exists() };
+      },
+      listLimitOneFromServer: async (collectionName: string) => {
+        const snap = await getDocsFromServer(query(collection(db, collectionName), limit(1)));
+        return { count: snap.size };
+      },
+    },
+  });
+}
+
 export async function testConnection(): Promise<boolean> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return true;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-      return false;
-    }
-    return true;
+  const report = await runLiveFirebaseClientDiagnostic();
+  if (
+    report.overallStatus === 'database-not-found' ||
+    report.overallStatus === 'offline' ||
+    report.overallStatus === 'error'
+  ) {
+    console.error(`[Firestore Diagnostic] ${report.overallStatus}: ${report.summary}`);
+    return false;
   }
+  return true;
 }

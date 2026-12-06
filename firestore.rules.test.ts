@@ -58,6 +58,11 @@ function simulateDirtyDozenDecision(scenario: {
     if (collection === 'userPrivate') {
       return auth.uid === scenario.parentId || isBootstrappedAdmin(auth) ? 'ALLOW' : 'PERMISSION_DENIED';
     }
+    if (collection === 'workspaces') {
+      if (isBootstrappedAdmin(auth)) return 'ALLOW';
+      if (!existing) return docId === `op-${auth.uid}` ? 'ALLOW' : 'PERMISSION_DENIED';
+      return existing.ownerUid === auth.uid ? 'ALLOW' : 'PERMISSION_DENIED';
+    }
     return 'ALLOW';
   }
 
@@ -592,6 +597,7 @@ test('NEXUS backend collections reject unauthenticated, unverified, and non-admi
   const studentAuth: AuthContext = { uid: 'student-1', email: 'student@svce.ac.in', emailVerified: true };
   const unverifiedAdmin: AuthContext = { uid: 'spoof-uid', email: BOOTSTRAPPED_ADMIN_EMAIL, emailVerified: false };
   const bootstrappedAdmin: AuthContext = { uid: 'admin-root', email: BOOTSTRAPPED_ADMIN_EMAIL, emailVerified: true };
+  const removedAdmin: AuthContext = { uid: 'former-admin', email: 'manojreddy8283@gmail.com', emailVerified: true };
   const grantedAdmin: AuthContext = { uid: 'sre-2', email: 'sre@svce.ac.in', emailVerified: true };
 
   assert.equal(simulateNexusAccess(null, false, 'get'), 'PERMISSION_DENIED');
@@ -599,7 +605,86 @@ test('NEXUS backend collections reject unauthenticated, unverified, and non-admi
   assert.equal(simulateNexusAccess(studentAuth, false, 'create'), 'PERMISSION_DENIED');
   assert.equal(simulateNexusAccess(studentAuth, false, 'list'), 'PERMISSION_DENIED');
   assert.equal(simulateNexusAccess(unverifiedAdmin, false, 'create'), 'PERMISSION_DENIED');
+  assert.equal(simulateNexusAccess(removedAdmin, false, 'list'), 'PERMISSION_DENIED');
+  assert.equal(simulateNexusAccess(removedAdmin, false, 'get'), 'PERMISSION_DENIED');
   assert.equal(simulateNexusAccess(grantedAdmin, true, 'get'), 'ALLOW');
   assert.equal(simulateNexusAccess(bootstrappedAdmin, false, 'list'), 'ALLOW');
+
+  // Non-admin operator can check existence of own deterministic default workspace, but cannot probe another user's missing workspace
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'get',
+      collection: 'workspaces',
+      docId: 'op-student-1',
+      auth: studentAuth,
+    }),
+    'ALLOW'
+  );
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'get',
+      collection: 'workspaces',
+      docId: 'op-other-uid',
+      auth: studentAuth,
+    }),
+    'PERMISSION_DENIED'
+  );
+});
+
+test('Firestore rules completeness audit: every client/server collection is explicitly covered, only single bootstrapped admin exists, and QBite DB stays isolated', () => {
+  const rulesText = fs.readFileSync(RULES_PATH, 'utf8');
+  const adapterSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'worker/services/firestore-adapter.ts'),
+    'utf8'
+  );
+  const realtimeSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/firebase/nexusRealtimeService.ts'),
+    'utf8'
+  );
+  const workspaceSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/firebase/workspaceService.ts'),
+    'utf8'
+  );
+
+  // Only manojreddy8022@gmail.com may be hardcoded as bootstrapped admin
+  assert.match(rulesText, /request\.auth\.token\.email\s*==\s*'manojreddy8022@gmail\.com'/);
+  assert.ok(!rulesText.includes('manojreddy8283@gmail.com'));
+
+  // Extract all nexus_* collection names referenced in server adapter and client realtime service
+  const discoveredNexusCollections = new Set<string>([
+    ...(adapterSrc.match(/nexus_[a-z_]+/g) || []),
+    ...(realtimeSrc.match(/nexus_[a-z_]+/g) || []),
+  ]);
+  assert.equal(discoveredNexusCollections.size, 15, 'Expected exactly 15 nexus_* collections');
+
+  for (const col of discoveredNexusCollections) {
+    assert.match(
+      rulesText,
+      new RegExp(`match \\/${col}\\/\\{[a-zA-Z]+\\}`),
+      `firestore.rules missing explicit match block for server/client collection ${col}`
+    );
+  }
+
+  // Client collections referenced in workspaceService and config
+  for (const clientPattern of ['users', 'workspaces', 'watchlist']) {
+    assert.ok(workspaceSrc.includes(`'${clientPattern}'`), `Expected ${clientPattern} in workspaceService.ts`);
+    assert.match(
+      rulesText,
+      new RegExp(`match \\/${clientPattern}\\/\\{[a-zA-Z]+\\}`),
+      `firestore.rules missing match block for ${clientPattern}`
+    );
+  }
+  assert.match(rulesText, /match \/private\/\{docId\}/);
+  assert.match(rulesText, /match \/admins\/\{adminUid\}/);
+  assert.match(rulesText, /match \/test\/\{docId\}/);
+
+  // QBite external database collections must remain isolated outside NEXUS security rules
+  for (const qbiteCol of ['foods', 'settings', 'queue', 'orders', 'notifications']) {
+    assert.doesNotMatch(
+      rulesText,
+      new RegExp(`match \\/${qbiteCol}\\/`),
+      `QBite external collection ${qbiteCol} must not be exposed in NEXUS firestore.rules`
+    );
+  }
 });
 

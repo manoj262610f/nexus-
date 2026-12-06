@@ -1,6 +1,7 @@
 import { ArrowRight, Building2, Cloud, Database, FlaskConical, LogIn, Play, Radio, ShieldCheck, Terminal, UtensilsCrossed } from 'lucide-react';
 import { useState } from 'react';
 import { useOperatingMode } from '../context/OperatingModeContext';
+import { formatFirebaseAuthError } from '../firebase/authError';
 import { useFirebase } from '../firebase/FirebaseProvider';
 
 interface EntryScreenProps {
@@ -25,7 +26,7 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
         setOperatorName(signedIn.displayName);
       }
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
+      setAuthError(formatFirebaseAuthError(err).message);
     }
   };
 

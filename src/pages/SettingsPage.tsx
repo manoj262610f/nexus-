@@ -2,6 +2,7 @@ import { Activity, Cloud, LogIn, LogOut, Play, PlugZap, RotateCcw, ShieldCheck, 
 import { useState } from 'react';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { useOperatingMode } from '../context/OperatingModeContext';
+import { formatFirebaseAuthError } from '../firebase/authError';
 import { useFirebase } from '../firebase/FirebaseProvider';
 import { nexusApi } from '../services/api';
 import type { HealthCheckReport } from '../types/nexus';
@@ -33,9 +34,24 @@ export function SettingsPage({
   onToast,
 }: SettingsPageProps) {
   const { isDemoMode, mode, setMode } = useOperatingMode();
-  const { user, authBusy, firestoreOnline, metadata, watchlist, signInWithGoogle, signOutUser } = useFirebase();
+  const {
+    user,
+    diagnosticUser,
+    authBusy,
+    firestoreOnline,
+    readinessReport,
+    readinessBusy,
+    metadata,
+    watchlist,
+    signInWithGoogle,
+    signInForDiagnosticOnly,
+    signOutUser,
+    signOutDiagnosticUser,
+    runReadOnlyDiagnostic,
+  } = useFirebase();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [authErrorBanner, setAuthErrorBanner] = useState<{ title: string; message: string } | null>(null);
 
   const handleReset = async () => {
     setResetting(true);
@@ -161,6 +177,7 @@ export function SettingsPage({
               type="button"
               disabled={authBusy || isDemoMode}
               onClick={() => {
+                setAuthErrorBanner(null);
                 void signInWithGoogle()
                   .then((u) => {
                     if (u) {
@@ -168,9 +185,11 @@ export function SettingsPage({
                       onToast('success', 'Signed in with Google', u.email || undefined);
                     }
                   })
-                  .catch((err) =>
-                    onToast('error', 'Google sign-in failed', err instanceof Error ? err.message : undefined)
-                  );
+                  .catch((err) => {
+                    const formatted = formatFirebaseAuthError(err);
+                    setAuthErrorBanner({ title: formatted.title, message: formatted.message });
+                    onToast('error', formatted.title, formatted.message);
+                  });
               }}
               className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white disabled:opacity-50 disabled:cursor-not-allowed"
             >
@@ -188,6 +207,7 @@ export function SettingsPage({
               type="button"
               disabled={authBusy}
               onClick={() => {
+                setAuthErrorBanner(null);
                 void signOutUser().then(() => onToast('info', 'Signed out of Google'));
               }}
               className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-xs text-slate-200 disabled:opacity-50"
@@ -197,6 +217,22 @@ export function SettingsPage({
             </button>
           )}
         </div>
+
+        {authErrorBanner && (
+          <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-200 flex items-start justify-between gap-3">
+            <div className="space-y-1">
+              <p className="font-semibold text-rose-100">{authErrorBanner.title}</p>
+              <p className="text-rose-200/90 leading-relaxed select-all">{authErrorBanner.message}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAuthErrorBanner(null)}
+              className="text-[11px] text-rose-200 hover:text-white underline shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
           <div className="rounded-lg border border-slate-800 bg-[#070B14] p-3.5 space-y-1">
@@ -231,6 +267,126 @@ export function SettingsPage({
             <span className="text-slate-400">Synced Watchlist Notes</span>
             <p className="font-mono font-semibold text-white">{user ? `${watchlist.length} notes` : 'Sign in to sync'}</p>
           </div>
+        </div>
+
+        {/* Read-Only Pre-Live Firestore Diagnostic */}
+        <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold text-white">
+                Read-Only Firestore Readiness Diagnostic (Zero Writes)
+              </p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Tests authenticated client reachability on <span className="font-mono text-slate-300">{metadata.firestoreDatabaseId}</span> without modifying documents, seeding collections, or enabling LIVE MODE.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {isDemoMode && !diagnosticUser && (
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={() => {
+                    setAuthErrorBanner(null);
+                    void signInForDiagnosticOnly()
+                      .then((u) => {
+                        if (u) {
+                          onToast('info', 'Diagnostic Auth Ready', `Signed in as ${u.email || u.uid} (DEMO MODE preserved).`);
+                        }
+                      })
+                      .catch((err) => {
+                        const formatted = formatFirebaseAuthError(err);
+                        setAuthErrorBanner({ title: formatted.title, message: formatted.message });
+                        onToast('error', formatted.title, formatted.message);
+                      });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-[#0B1220] hover:border-cyan-500/60 text-xs text-slate-200 disabled:opacity-50"
+                >
+                  <LogIn className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>{authBusy ? 'Connecting...' : 'Sign in (Diagnostic Only)'}</span>
+                </button>
+              )}
+              {isDemoMode && diagnosticUser && (
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={() => {
+                    void signOutDiagnosticUser().then(() => onToast('info', 'Diagnostic session signed out'));
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-[#0B1220] hover:bg-slate-800 text-xs text-slate-300 disabled:opacity-50"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign out ({diagnosticUser.email})</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={readinessBusy}
+                onClick={() => {
+                  void runReadOnlyDiagnostic()
+                    .then((rep) => {
+                      const ok = rep.overallStatus === 'ok' || rep.overallStatus === 'missing-document';
+                      onToast(
+                        ok ? 'success' : 'warning',
+                        `Firestore Readiness: ${rep.overallStatus.toUpperCase()}`,
+                        rep.summary
+                      );
+                    })
+                    .catch((err) =>
+                      onToast('error', 'Read-only diagnostic error', err instanceof Error ? err.message : undefined)
+                    );
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-xs font-medium text-cyan-200 disabled:opacity-50"
+              >
+                <Activity className="w-3.5 h-3.5" />
+                <span>{readinessBusy ? 'Testing...' : 'Run Read-Only Diagnostic'}</span>
+              </button>
+            </div>
+          </div>
+
+          {readinessReport && (
+            <div className="space-y-2.5 pt-2 border-t border-slate-800/80 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono text-slate-300">
+                  Auth: {readinessReport.auth.signedIn ? `${readinessReport.auth.email || readinessReport.auth.uid} (verified=${String(readinessReport.auth.emailVerified)})` : 'Not signed in'}
+                </span>
+                <span
+                  className={`font-mono font-semibold uppercase ${
+                    readinessReport.overallStatus === 'ok' || readinessReport.overallStatus === 'missing-document'
+                      ? 'text-emerald-400'
+                      : readinessReport.overallStatus === 'unauthenticated'
+                        ? 'text-amber-400'
+                        : 'text-rose-400'
+                  }`}
+                >
+                  {readinessReport.overallStatus}
+                </span>
+              </div>
+              <p className="text-slate-300">{readinessReport.summary}</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {readinessReport.probes.map((probe) => (
+                  <div key={probe.id} className="rounded border border-slate-800 bg-[#0B1220] p-2.5 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] text-slate-200">
+                        {probe.operation} {probe.path}
+                      </span>
+                      <span
+                        className={`font-mono text-[10px] uppercase ${
+                          probe.status === 'ok' || probe.status === 'missing-document'
+                            ? 'text-emerald-400'
+                            : probe.status === 'unauthenticated'
+                              ? 'text-amber-400'
+                              : 'text-rose-400'
+                        }`}
+                      >
+                        {probe.status}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400">{probe.detail}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

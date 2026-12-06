@@ -15,7 +15,7 @@ import {
 import type { WorkerEnv } from '../worker/types/env';
 
 const NEXUS_PROJECT_ID = 'hypnic-factor-nlcf1';
-const NEXUS_DATABASE_ID = 'ai-studio-nexus';
+const NEXUS_DATABASE_ID = 'ai-studio-nexus-73f06e1c-b98d-46f6-97bb-34881026e5c2';
 const DOCS_PREFIX = `/v1/projects/${NEXUS_PROJECT_ID}/databases/${NEXUS_DATABASE_ID}/documents`;
 const JWKS_URL = 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
 const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';

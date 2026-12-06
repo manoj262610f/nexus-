@@ -65,6 +65,106 @@ export function createPreviewStorage(): DemoStorageAdapter {
   });
 }
 
+const NO_HMR_VITE_CLIENT_CODE = `import "@vite/env";
+
+const sheetsMap = new Map();
+const linkSheetsMap = new Map();
+if ("document" in globalThis) {
+  document.querySelectorAll("style[data-vite-dev-id]").forEach((el) => {
+    sheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+  document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id]').forEach((el) => {
+    linkSheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
+  });
+}
+
+const cspNonce =
+  typeof document !== "undefined"
+    ? document.querySelector('meta[property="csp-nonce"]')?.getAttribute("nonce") || undefined
+    : undefined;
+
+let lastInsertedStyle;
+
+export function updateStyle(id, content) {
+  if (linkSheetsMap.has(id)) return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement("style");
+    style.setAttribute("type", "text/css");
+    style.setAttribute("data-vite-dev-id", id);
+    style.textContent = content;
+    if (cspNonce) style.setAttribute("nonce", cspNonce);
+    if (!lastInsertedStyle) {
+      document.head.appendChild(style);
+      setTimeout(() => {
+        lastInsertedStyle = undefined;
+      }, 0);
+    } else {
+      lastInsertedStyle.insertAdjacentElement("afterend", style);
+    }
+    lastInsertedStyle = style;
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+
+export function removeStyle(id) {
+  if (linkSheetsMap.has(id)) {
+    document
+      .querySelectorAll(\`link[rel="stylesheet"][data-vite-dev-id="\${CSS.escape(id)}"]\`)
+      .forEach((el) => el.remove());
+    linkSheetsMap.delete(id);
+  }
+  const style = sheetsMap.get(id);
+  if (style) {
+    document.head.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== "." && url[0] !== "/") return url;
+  const pathname = url.replace(/[?#].*$/, "");
+  const { search, hash } = new URL(url, "http://vite.dev");
+  return \`\${pathname}?\${queryToInject}\${search ? "&" + search.slice(1) : ""}\${hash || ""}\`;
+}
+
+const BaseHTMLElement = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
+export class ErrorOverlay extends BaseHTMLElement {
+  close() {}
+}
+`;
+
+export function createNoHmrViteClientPlugin() {
+  return {
+    name: 'nexus-vite-no-hmr-client',
+    enforce: 'pre' as const,
+    load(id: string) {
+      const cleanId = id.split('?', 1)[0].replace(/\\/g, '/');
+      if (cleanId.endsWith('/vite/dist/client/client.mjs')) {
+        return NO_HMR_VITE_CLIENT_CODE;
+      }
+      return null;
+    },
+  };
+}
+
 export async function createServerApp(httpServer?: http.Server) {
   const app = express();
   app.set('trust proxy', true);
@@ -105,7 +205,8 @@ export async function createServerApp(httpServer?: http.Server) {
       ENVIRONMENT: isProductionBuildMode() ? 'aistudio-preview' : 'aistudio-development',
       STORAGE_MODE: storageMode,
       NEXUS_FIREBASE_PROJECT_ID: process.env.NEXUS_FIREBASE_PROJECT_ID || 'hypnic-factor-nlcf1',
-      NEXUS_FIREBASE_DATABASE_ID: process.env.NEXUS_FIREBASE_DATABASE_ID || 'ai-studio-nexus',
+      NEXUS_FIREBASE_DATABASE_ID:
+        process.env.NEXUS_FIREBASE_DATABASE_ID || 'ai-studio-nexus-73f06e1c-b98d-46f6-97bb-34881026e5c2',
       NEXUS_FIREBASE_CLIENT_EMAIL: process.env.NEXUS_FIREBASE_CLIENT_EMAIL,
       NEXUS_FIREBASE_PRIVATE_KEY: process.env.NEXUS_FIREBASE_PRIVATE_KEY,
       QBITE_API_BASE_URL: process.env.QBITE_API_BASE_URL,
@@ -116,7 +217,7 @@ export async function createServerApp(httpServer?: http.Server) {
       QBITE_EVENT_INGEST_SECRET: process.env.QBITE_EVENT_INGEST_SECRET,
       QBITE_ALLOWED_ORIGINS: process.env.QBITE_ALLOWED_ORIGINS,
       NEXUS_OPS_TOKEN: process.env.NEXUS_OPS_TOKEN,
-      NEXUS_ADMIN_EMAILS: process.env.NEXUS_ADMIN_EMAILS || 'manojreddy8022@gmail.com,manojreddy8283@gmail.com',
+      NEXUS_ADMIN_EMAILS: process.env.NEXUS_ADMIN_EMAILS || 'manojreddy8022@gmail.com',
       QBITE_RATE_LIMIT_IP_MAX: process.env.QBITE_RATE_LIMIT_IP_MAX,
       QBITE_RATE_LIMIT_USER_MAX: process.env.QBITE_RATE_LIMIT_USER_MAX,
     };
@@ -160,11 +261,12 @@ export async function createServerApp(httpServer?: http.Server) {
     const enableHmr = shouldEnableViteHmr() && Boolean(httpServer);
     const disableHmr = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
+      plugins: !enableHmr ? [createNoHmrViteClientPlugin()] : undefined,
       server: {
         middlewareMode: true,
         host: '0.0.0.0',
         allowedHosts: true,
-        ws: httpServer ? { server: httpServer, path: '/__vite_hmr' } : false,
+        ws: enableHmr && httpServer ? { server: httpServer, path: '/__vite_hmr' } : false,
         hmr: enableHmr,
         watch: disableHmr ? null : {},
       },

@@ -5,7 +5,7 @@ STORAGE_MODE="firestore"
 
 # NEXUS Cloud Firestore Backend Database (named database isolated from QBite production database)
 NEXUS_FIREBASE_PROJECT_ID="hypnic-factor-nlcf1"
-NEXUS_FIREBASE_DATABASE_ID="ai-studio-nexus"
+NEXUS_FIREBASE_DATABASE_ID="ai-studio-nexus-73f06e1c-b98d-46f6-97bb-34881026e5c2"
 # Optional service-account credentials (when project IAM allows service-account keys on Blaze)
 NEXUS_FIREBASE_CLIENT_EMAIL=""
 NEXUS_FIREBASE_PRIVATE_KEY=""

@@ -10,11 +10,19 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import { useOperatingMode } from '../context/OperatingModeContext';
-import { auth, firebaseMetadata, googleProvider, testConnection } from './config';
+import {
+  auth,
+  firebaseMetadata,
+  googleProvider,
+  runLiveFirebaseClientDiagnostic,
+  testConnection,
+} from './config';
+import type { FirestoreReadinessReport } from './readinessDiagnostic';
 import {
   createWatchlistNote,
   ensureDefaultWorkspace,
@@ -32,9 +40,12 @@ import {
 
 interface FirebaseContextValue {
   user: User | null;
+  diagnosticUser: User | null;
   authReady: boolean;
   authBusy: boolean;
   firestoreOnline: boolean | null;
+  readinessReport: FirestoreReadinessReport | null;
+  readinessBusy: boolean;
   profile: CloudUserProfile | null;
   workspace: CloudWorkspace | null;
   watchlist: CloudWatchlistNote[];
@@ -42,7 +53,10 @@ interface FirebaseContextValue {
   metadata: typeof firebaseMetadata;
   clearSyncError: () => void;
   signInWithGoogle: () => Promise<User | null>;
+  signInForDiagnosticOnly: () => Promise<User | null>;
   signOutUser: () => Promise<void>;
+  signOutDiagnosticUser: () => Promise<void>;
+  runReadOnlyDiagnostic: () => Promise<FirestoreReadinessReport>;
   togglePinnedService: (serviceId: string) => Promise<void>;
   addWatchlistNote: (input: {
     incidentId: string;
@@ -59,14 +73,18 @@ const FirebaseContext = createContext<FirebaseContextValue | null>(null);
 export function FirebaseProvider({ children }: { children: ReactNode }) {
   const { isDemoMode } = useOperatingMode();
   const [user, setUser] = useState<User | null>(null);
+  const [diagnosticUser, setDiagnosticUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [firestoreOnline, setFirestoreOnline] = useState<boolean | null>(null);
+  const [readinessReport, setReadinessReport] = useState<FirestoreReadinessReport | null>(null);
+  const [readinessBusy, setReadinessBusy] = useState(false);
   const [profile, setProfile] = useState<CloudUserProfile | null>(null);
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<CloudWorkspace | null>(null);
   const [watchlist, setWatchlist] = useState<CloudWatchlistNote[]>([]);
   const [syncError, setSyncError] = useState<Error | null>(null);
+  const popupInFlightRef = useRef(false);
 
   useEffect(() => {
     if (isDemoMode) {
@@ -79,6 +97,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (isDemoMode) {
       setAuthReady(true);
+      setDiagnosticUser(auth.currentUser);
       setProfile(null);
       setWorkspaceId(null);
       setWorkspace(null);
@@ -162,24 +181,77 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     if (isDemoMode) {
       throw new Error('Firebase sign-in is disabled while DEMO MODE is active. Switch to LIVE MODE to authenticate.');
     }
+    if (popupInFlightRef.current) {
+      return null;
+    }
+    popupInFlightRef.current = true;
     setAuthBusy(true);
     setSyncError(null);
     try {
       const result = await signInWithPopup(auth, googleProvider);
+      setDiagnosticUser(result.user);
       return result.user;
     } finally {
+      popupInFlightRef.current = false;
       setAuthBusy(false);
     }
   }, [isDemoMode]);
+
+  const signInForDiagnosticOnly = useCallback(async () => {
+    if (popupInFlightRef.current) {
+      return null;
+    }
+    popupInFlightRef.current = true;
+    setAuthBusy(true);
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      setDiagnosticUser(result.user);
+      return result.user;
+    } finally {
+      popupInFlightRef.current = false;
+      setAuthBusy(false);
+    }
+  }, []);
 
   const signOutUser = useCallback(async () => {
     setAuthBusy(true);
     try {
       await signOut(auth);
+      setDiagnosticUser(null);
     } finally {
       setAuthBusy(false);
     }
   }, []);
+
+  const signOutDiagnosticUser = useCallback(async () => {
+    setAuthBusy(true);
+    try {
+      await signOut(auth);
+      setDiagnosticUser(null);
+      setReadinessReport(null);
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
+
+  const runReadOnlyDiagnostic = useCallback(async () => {
+    setReadinessBusy(true);
+    try {
+      const report = await runLiveFirebaseClientDiagnostic();
+      setReadinessReport(report);
+      setDiagnosticUser(auth.currentUser);
+      if (!isDemoMode) {
+        setFirestoreOnline(
+          report.overallStatus !== 'database-not-found' &&
+            report.overallStatus !== 'offline' &&
+            report.overallStatus !== 'error'
+        );
+      }
+      return report;
+    } finally {
+      setReadinessBusy(false);
+    }
+  }, [isDemoMode]);
 
   const togglePinnedService = useCallback(
     async (serviceId: string) => {
@@ -239,9 +311,12 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   const value = useMemo<FirebaseContextValue>(
     () => ({
       user,
+      diagnosticUser: isDemoMode ? diagnosticUser : user,
       authReady,
       authBusy,
       firestoreOnline,
+      readinessReport,
+      readinessBusy,
       profile,
       workspace,
       watchlist,
@@ -249,7 +324,10 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       metadata: firebaseMetadata,
       clearSyncError,
       signInWithGoogle,
+      signInForDiagnosticOnly,
       signOutUser,
+      signOutDiagnosticUser,
+      runReadOnlyDiagnostic,
       togglePinnedService,
       addWatchlistNote,
       resolveNote,
@@ -257,16 +335,23 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     }),
     [
       user,
+      diagnosticUser,
+      isDemoMode,
       authReady,
       authBusy,
       firestoreOnline,
+      readinessReport,
+      readinessBusy,
       profile,
       workspace,
       watchlist,
       syncError,
       clearSyncError,
       signInWithGoogle,
+      signInForDiagnosticOnly,
       signOutUser,
+      signOutDiagnosticUser,
+      runReadOnlyDiagnostic,
       togglePinnedService,
       addWatchlistNote,
       resolveNote,

@@ -14,7 +14,7 @@
     "STORAGE_MODE": "firestore",
     "GEMINI_MODEL": "gemini-4-hydrogen",
     "NEXUS_FIREBASE_PROJECT_ID": "hypnic-factor-nlcf1",
-    "NEXUS_FIREBASE_DATABASE_ID": "ai-studio-nexus",
+    "NEXUS_FIREBASE_DATABASE_ID": "ai-studio-nexus-73f06e1c-b98d-46f6-97bb-34881026e5c2",
     "NEXUS_ADMIN_EMAILS": "manojreddy8022@gmail.com",
     "QBITE_FIREBASE_PROJECT_ID": "hypnic-factor-nlcf1",
     "QBITE_FIREBASE_DATABASE_ID": "ai-studio-6a32d158-9da5-4a95-8048-53f9ee9259ff",

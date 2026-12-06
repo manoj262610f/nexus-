@@ -45,7 +45,7 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && request.auth.token.email in ['manojreddy8022@gmail.com', 'manojreddy8283@gmail.com'];
+      return isVerifiedUser() && request.auth.token.email == 'manojreddy8022@gmail.com';
     }
 
     function isAdmin() {
@@ -601,7 +601,9 @@ service cloud.firestore {
     match /workspaces/{workspaceId} {
       allow get: if isSignedIn()
         && isShortId(workspaceId, 64)
-        && (existing().ownerUid == request.auth.uid || isAdmin());
+        && (isAdmin()
+          || (resource == null && workspaceId == ('op-' + request.auth.uid))
+          || (resource != null && resource.data.ownerUid == request.auth.uid));
 
       allow list: if isSignedIn()
         && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin());

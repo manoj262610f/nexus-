@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useOperatingMode } from '../context/OperatingModeContext';
+import { formatFirebaseAuthError } from '../firebase/authError';
 import { BLUEPRINT_CONSTRAINTS } from '../firebase/blueprintConstraints';
 import { useFirebase } from '../firebase/FirebaseProvider';
 import type { WatchlistPriority } from '../firebase/workspaceService';
@@ -82,7 +83,8 @@ export function CloudWatchlistDrawer({
         onToast('success', 'Signed in with Google', signedUser.email || signedUser.displayName || undefined);
       }
     } catch (err) {
-      onToast('error', 'Google sign-in failed', err instanceof Error ? err.message : undefined);
+      const formatted = formatFirebaseAuthError(err);
+      onToast('error', formatted.title, formatted.message);
     }
   };
 
