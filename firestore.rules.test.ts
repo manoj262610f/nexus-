@@ -36,9 +36,18 @@ function hasExactKeys(data: Record<string, unknown>, required: string[], allowed
   return required.every((k) => keys.includes(k)) && keys.every((k) => allowed.includes(k));
 }
 
+function isValidEmail(email: unknown): email is string {
+  return (
+    typeof email === 'string' &&
+    email.length >= 3 &&
+    email.length <= 254 &&
+    /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)
+  );
+}
+
 function simulateDirtyDozenDecision(scenario: {
-  operation: 'create' | 'update' | 'get' | 'list';
-  collection: 'users' | 'userPrivate' | 'workspaces' | 'watchlist';
+  operation: 'create' | 'update' | 'get' | 'list' | 'delete';
+  collection: 'users' | 'userPrivate' | 'admins' | 'workspaces' | 'watchlist' | 'test' | 'unlisted';
   docId: string;
   parentId?: string;
   auth: AuthContext | null;
@@ -47,31 +56,111 @@ function simulateDirtyDozenDecision(scenario: {
   parentExists?: boolean;
   parentDoc?: Record<string, unknown>;
   queryFilterOwnerUid?: string;
+  isDelegatedAdmin?: boolean;
 }): 'ALLOW' | 'PERMISSION_DENIED' {
-  const { auth, operation, collection, docId, incoming, existing, parentExists, parentDoc, queryFilterOwnerUid } =
-    scenario;
+  const {
+    auth,
+    operation,
+    collection,
+    docId,
+    parentId,
+    incoming,
+    existing,
+    parentExists,
+    parentDoc,
+    queryFilterOwnerUid,
+    isDelegatedAdmin,
+  } = scenario;
 
+  if (collection === 'unlisted') return 'PERMISSION_DENIED';
   if (!auth) return 'PERMISSION_DENIED';
+
+  const isAdminCaller = isBootstrappedAdmin(auth) || Boolean(auth.emailVerified && isDelegatedAdmin);
+
+  if (collection === 'test') {
+    return operation === 'get' && docId === 'connection' ? 'ALLOW' : 'PERMISSION_DENIED';
+  }
+
+  if (collection === 'admins') {
+    if (operation === 'list') return 'PERMISSION_DENIED';
+    if (!isValidId(docId)) return 'PERMISSION_DENIED';
+    if (operation === 'get') {
+      return auth.uid === docId || isBootstrappedAdmin(auth) ? 'ALLOW' : 'PERMISSION_DENIED';
+    }
+    if (!isBootstrappedAdmin(auth)) return 'PERMISSION_DENIED';
+    if (operation === 'delete') return 'ALLOW';
+    if (!incoming) return 'PERMISSION_DENIED';
+    const keys = ['uid', 'email', 'grantedAt'];
+    if (!hasExactKeys(incoming, keys, keys)) return 'PERMISSION_DENIED';
+    if (!isValidId(incoming.uid) || !isValidEmail(incoming.email)) return 'PERMISSION_DENIED';
+    if (operation === 'create') {
+      return incoming.uid === docId && incoming.grantedAt === SERVER_TIME_TOKEN ? 'ALLOW' : 'PERMISSION_DENIED';
+    }
+    if (operation === 'update' && existing) {
+      return incoming.uid === existing.uid && incoming.grantedAt === existing.grantedAt
+        ? 'ALLOW'
+        : 'PERMISSION_DENIED';
+    }
+    return 'PERMISSION_DENIED';
+  }
 
   if (operation === 'get') {
     if (!isValidId(docId)) return 'PERMISSION_DENIED';
+    if (collection === 'users') {
+      return auth.uid === docId || isAdminCaller ? 'ALLOW' : 'PERMISSION_DENIED';
+    }
     if (collection === 'userPrivate') {
-      return auth.uid === scenario.parentId || isBootstrappedAdmin(auth) ? 'ALLOW' : 'PERMISSION_DENIED';
+      if (!isValidId(parentId) || docId !== 'info') return 'PERMISSION_DENIED';
+      return auth.uid === parentId || isBootstrappedAdmin(auth) ? 'ALLOW' : 'PERMISSION_DENIED';
     }
     if (collection === 'workspaces') {
-      if (isBootstrappedAdmin(auth)) return 'ALLOW';
+      if (docId.length > 64) return 'PERMISSION_DENIED';
+      if (isAdminCaller) return 'ALLOW';
       if (!existing) return docId === `op-${auth.uid}` ? 'ALLOW' : 'PERMISSION_DENIED';
       return existing.ownerUid === auth.uid ? 'ALLOW' : 'PERMISSION_DENIED';
     }
-    return 'ALLOW';
+    if (collection === 'watchlist') {
+      if (!isValidId(parentId) || parentId.length > 64 || docId.length > 64) return 'PERMISSION_DENIED';
+      if (isAdminCaller) return 'ALLOW';
+      return parentExists && parentDoc?.ownerUid === auth.uid ? 'ALLOW' : 'PERMISSION_DENIED';
+    }
+    return 'PERMISSION_DENIED';
   }
 
   if (operation === 'list') {
+    if (collection === 'watchlist') {
+      if (!isValidId(parentId) || parentId.length > 64) return 'PERMISSION_DENIED';
+      if (isBootstrappedAdmin(auth)) return 'ALLOW';
+      const ownsParent = Boolean(parentExists && parentDoc?.ownerUid === auth.uid);
+      return ownsParent && queryFilterOwnerUid === auth.uid ? 'ALLOW' : 'PERMISSION_DENIED';
+    }
+    if (collection === 'userPrivate') {
+      if (!isValidId(parentId)) return 'PERMISSION_DENIED';
+      if (isBootstrappedAdmin(auth)) return 'ALLOW';
+      return auth.uid === parentId && queryFilterOwnerUid === auth.uid ? 'ALLOW' : 'PERMISSION_DENIED';
+    }
     if (isBootstrappedAdmin(auth)) return 'ALLOW';
     if (!queryFilterOwnerUid || queryFilterOwnerUid !== auth.uid) {
       return 'PERMISSION_DENIED';
     }
     return 'ALLOW';
+  }
+
+  if (operation === 'delete') {
+    if (!auth.emailVerified || !isValidId(docId)) return 'PERMISSION_DENIED';
+    if (collection === 'users' || collection === 'userPrivate') {
+      if (collection === 'userPrivate' && (!isValidId(parentId) || docId !== 'info')) return 'PERMISSION_DENIED';
+      return isBootstrappedAdmin(auth) ? 'ALLOW' : 'PERMISSION_DENIED';
+    }
+    if (collection === 'workspaces') {
+      if (docId.length > 64) return 'PERMISSION_DENIED';
+      return (existing && existing.ownerUid === auth.uid) || isAdminCaller ? 'ALLOW' : 'PERMISSION_DENIED';
+    }
+    if (collection === 'watchlist') {
+      if (!isValidId(parentId) || parentId.length > 64 || docId.length > 64) return 'PERMISSION_DENIED';
+      return (parentExists && parentDoc?.ownerUid === auth.uid) || isAdminCaller ? 'ALLOW' : 'PERMISSION_DENIED';
+    }
+    return 'PERMISSION_DENIED';
   }
 
   if (!auth.emailVerified) return 'PERMISSION_DENIED';
@@ -80,19 +169,49 @@ function simulateDirtyDozenDecision(scenario: {
   if (collection === 'users') {
     const keys = ['uid', 'displayName', 'role', 'createdAt', 'updatedAt'];
     if (!hasExactKeys(incoming, keys, keys)) return 'PERMISSION_DENIED';
-    if (!isValidId(incoming.uid) || incoming.uid !== docId || incoming.uid !== auth.uid) {
-      return 'PERMISSION_DENIED';
-    }
+    if (!isValidId(incoming.uid)) return 'PERMISSION_DENIED';
     if (typeof incoming.displayName !== 'string' || incoming.displayName.length < 1 || incoming.displayName.length > 80) {
       return 'PERMISSION_DENIED';
     }
     if (incoming.role !== 'operator' && incoming.role !== 'admin') return 'PERMISSION_DENIED';
     if (operation === 'create') {
+      if (incoming.uid !== docId || incoming.uid !== auth.uid) return 'PERMISSION_DENIED';
       if (incoming.role === 'admin' && !isBootstrappedAdmin(auth)) return 'PERMISSION_DENIED';
       if (incoming.createdAt !== SERVER_TIME_TOKEN || incoming.updatedAt !== SERVER_TIME_TOKEN) {
         return 'PERMISSION_DENIED';
       }
       return 'ALLOW';
+    }
+    if (operation === 'update' && existing) {
+      if (
+        incoming.uid !== existing.uid ||
+        incoming.createdAt !== existing.createdAt ||
+        incoming.updatedAt !== SERVER_TIME_TOKEN
+      ) {
+        return 'PERMISSION_DENIED';
+      }
+      if (isBootstrappedAdmin(auth)) return 'ALLOW';
+      return auth.uid === docId && incoming.role === existing.role ? 'ALLOW' : 'PERMISSION_DENIED';
+    }
+  }
+
+  if (collection === 'userPrivate') {
+    if (!isValidId(parentId) || docId !== 'info') return 'PERMISSION_DENIED';
+    const keys = ['uid', 'email', 'updatedAt'];
+    if (!hasExactKeys(incoming, keys, keys)) return 'PERMISSION_DENIED';
+    if (!isValidId(incoming.uid) || !isValidEmail(incoming.email)) return 'PERMISSION_DENIED';
+    if (operation === 'create') {
+      return incoming.uid === parentId &&
+        incoming.uid === auth.uid &&
+        incoming.email === auth.email &&
+        incoming.updatedAt === SERVER_TIME_TOKEN
+        ? 'ALLOW'
+        : 'PERMISSION_DENIED';
+    }
+    if (operation === 'update' && existing) {
+      if (incoming.uid !== existing.uid || incoming.updatedAt !== SERVER_TIME_TOKEN) return 'PERMISSION_DENIED';
+      if (isBootstrappedAdmin(auth)) return 'ALLOW';
+      return auth.uid === parentId && incoming.email === auth.email ? 'ALLOW' : 'PERMISSION_DENIED';
     }
   }
 
@@ -686,5 +805,273 @@ test('Firestore rules completeness audit: every client/server collection is expl
       `QBite external collection ${qbiteCol} must not be exposed in NEXUS firestore.rules`
     );
   }
+});
+
+test('Reconciled security guarantees: watchlist cross-workspace isolation, admins bootstrap-only locks, default-deny, and valid app workflows', () => {
+  const rulesText = fs.readFileSync(RULES_PATH, 'utf8');
+  const firebaseJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'firebase.json'), 'utf8'));
+  const appletConfig = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8'));
+
+  const opA: AuthContext = { uid: 'op-a', email: 'opa@svce.ac.in', emailVerified: true };
+  const opB: AuthContext = { uid: 'op-b', email: 'opb@svce.ac.in', emailVerified: true };
+  const delegatedAdmin: AuthContext = { uid: 'delegated-1', email: 'sre@svce.ac.in', emailVerified: true };
+  const bootstrapAdmin: AuthContext = { uid: 'admin-root', email: BOOTSTRAPPED_ADMIN_EMAIL, emailVerified: true };
+  const unverifiedBootstrap: AuthContext = { uid: 'admin-root', email: BOOTSTRAPPED_ADMIN_EMAIL, emailVerified: false };
+
+  // Verify hardened rules in firestore.rules source
+  assert.match(
+    rulesText,
+    /match \/watchlist\/\{itemId\}[\s\S]*?allow list:\s*if isSignedIn\(\)\s*&& isShortId\(workspaceId, 64\)\s*&& \(\(isWorkspaceOwner\(workspaceId\) && resource\.data\.ownerUid == request\.auth\.uid\) \|\| isBootstrappedAdmin\(\)\);/
+  );
+  assert.match(
+    rulesText,
+    /match \/admins\/\{adminUid\}[\s\S]*?allow create:\s*if isBootstrappedAdmin\(\)[\s\S]*?allow update:\s*if isBootstrappedAdmin\(\)[\s\S]*?allow delete:\s*if isBootstrappedAdmin\(\)/
+  );
+  assert.match(
+    rulesText,
+    /match \/users\/\{userId\}[\s\S]*?\(incoming\(\)\.role == 'operator' \|\| isBootstrappedAdmin\(\)\)/
+  );
+
+  // 1. Unauthenticated blocked across client, admins, test probe, and unlisted paths
+  assert.equal(simulateDirtyDozenDecision({ operation: 'get', collection: 'test', docId: 'connection', auth: null }), 'PERMISSION_DENIED');
+  assert.equal(simulateDirtyDozenDecision({ operation: 'get', collection: 'users', docId: 'op-a', auth: null }), 'PERMISSION_DENIED');
+  assert.equal(simulateDirtyDozenDecision({ operation: 'get', collection: 'workspaces', docId: 'op-op-a', auth: null }), 'PERMISSION_DENIED');
+  assert.equal(simulateDirtyDozenDecision({ operation: 'list', collection: 'watchlist', parentId: 'op-op-a', docId: 'note-1', auth: null, queryFilterOwnerUid: 'op-a' }), 'PERMISSION_DENIED');
+  assert.equal(simulateDirtyDozenDecision({ operation: 'get', collection: 'admins', docId: 'delegated-1', auth: null }), 'PERMISSION_DENIED');
+  assert.equal(simulateDirtyDozenDecision({ operation: 'get', collection: 'unlisted', docId: 'foods', auth: bootstrapAdmin }), 'PERMISSION_DENIED');
+
+  // 2. Unverified bootstrap email blocked on writes
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'create',
+      collection: 'admins',
+      docId: 'target-1',
+      auth: unverifiedBootstrap,
+      incoming: { uid: 'target-1', email: 'target@svce.ac.in', grantedAt: SERVER_TIME_TOKEN },
+    }),
+    'PERMISSION_DENIED'
+  );
+
+  // 3. Cross-workspace watchlist isolation (must own BOTH parent workspace and doc)
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'list',
+      collection: 'watchlist',
+      parentId: 'op-op-b',
+      docId: 'note-1',
+      auth: opA,
+      parentExists: true,
+      parentDoc: { ownerUid: 'op-b', status: 'ACTIVE' },
+      queryFilterOwnerUid: 'op-a',
+    }),
+    'PERMISSION_DENIED'
+  );
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'get',
+      collection: 'watchlist',
+      parentId: 'op-op-b',
+      docId: 'note-1',
+      auth: opA,
+      parentExists: true,
+      parentDoc: { ownerUid: 'op-b', status: 'ACTIVE' },
+    }),
+    'PERMISSION_DENIED'
+  );
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'delete',
+      collection: 'watchlist',
+      parentId: 'op-op-b',
+      docId: 'note-1',
+      auth: opA,
+      parentExists: true,
+      parentDoc: { ownerUid: 'op-b', status: 'ACTIVE' },
+    }),
+    'PERMISSION_DENIED'
+  );
+
+  // 4. Delegated admin cannot mint, modify, read peers, or delete /admins grants, nor promote /users role
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'create',
+      collection: 'admins',
+      docId: 'evil-2',
+      auth: delegatedAdmin,
+      isDelegatedAdmin: true,
+      incoming: { uid: 'evil-2', email: 'evil@svce.ac.in', grantedAt: SERVER_TIME_TOKEN },
+    }),
+    'PERMISSION_DENIED'
+  );
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'delete',
+      collection: 'admins',
+      docId: 'delegated-2',
+      auth: delegatedAdmin,
+      isDelegatedAdmin: true,
+    }),
+    'PERMISSION_DENIED'
+  );
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'get',
+      collection: 'admins',
+      docId: 'delegated-2',
+      auth: delegatedAdmin,
+      isDelegatedAdmin: true,
+    }),
+    'PERMISSION_DENIED'
+  );
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'get',
+      collection: 'admins',
+      docId: 'delegated-1',
+      auth: delegatedAdmin,
+      isDelegatedAdmin: true,
+    }),
+    'ALLOW'
+  );
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'create',
+      collection: 'users',
+      docId: 'delegated-1',
+      auth: delegatedAdmin,
+      isDelegatedAdmin: true,
+      incoming: {
+        uid: 'delegated-1',
+        displayName: 'SRE Delegated',
+        role: 'admin',
+        createdAt: SERVER_TIME_TOKEN,
+        updatedAt: SERVER_TIME_TOKEN,
+      },
+    }),
+    'PERMISSION_DENIED'
+  );
+
+  // Bootstrap admin CAN manage /admins grants
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'create',
+      collection: 'admins',
+      docId: 'delegated-2',
+      auth: bootstrapAdmin,
+      incoming: { uid: 'delegated-2', email: 'sre2@svce.ac.in', grantedAt: SERVER_TIME_TOKEN },
+    }),
+    'ALLOW'
+  );
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'delete',
+      collection: 'admins',
+      docId: 'delegated-2',
+      auth: bootstrapAdmin,
+    }),
+    'ALLOW'
+  );
+
+  // 5. Required normal operator workflows succeed
+  assert.equal(simulateDirtyDozenDecision({ operation: 'get', collection: 'test', docId: 'connection', auth: opA }), 'ALLOW');
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'create',
+      collection: 'users',
+      docId: 'op-a',
+      auth: opA,
+      incoming: {
+        uid: 'op-a',
+        displayName: 'Operator A',
+        role: 'operator',
+        createdAt: SERVER_TIME_TOKEN,
+        updatedAt: SERVER_TIME_TOKEN,
+      },
+    }),
+    'ALLOW'
+  );
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'create',
+      collection: 'userPrivate',
+      parentId: 'op-a',
+      docId: 'info',
+      auth: opA,
+      incoming: { uid: 'op-a', email: 'opa@svce.ac.in', updatedAt: SERVER_TIME_TOKEN },
+    }),
+    'ALLOW'
+  );
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'create',
+      collection: 'workspaces',
+      docId: 'op-op-a',
+      auth: opA,
+      incoming: {
+        id: 'op-op-a',
+        ownerUid: 'op-a',
+        name: 'Operator A QBite Console',
+        status: 'ACTIVE',
+        pinnedServices: ['qbite-orders'],
+        createdAt: SERVER_TIME_TOKEN,
+        updatedAt: SERVER_TIME_TOKEN,
+      },
+    }),
+    'ALLOW'
+  );
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'list',
+      collection: 'watchlist',
+      parentId: 'op-op-a',
+      docId: 'note-1',
+      auth: opA,
+      parentExists: true,
+      parentDoc: { ownerUid: 'op-a', status: 'ACTIVE' },
+      queryFilterOwnerUid: 'op-a',
+    }),
+    'ALLOW'
+  );
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'create',
+      collection: 'watchlist',
+      parentId: 'op-op-a',
+      docId: 'note-1',
+      auth: opA,
+      parentExists: true,
+      parentDoc: { ownerUid: 'op-a', status: 'ACTIVE' },
+      incoming: {
+        id: 'note-1',
+        workspaceId: 'op-op-a',
+        ownerUid: 'op-a',
+        incidentId: 'INC-QB001',
+        title: 'Watch QBite Order API',
+        note: 'Tracking retry latency.',
+        priority: 'HIGH',
+        status: 'OPEN',
+        createdAt: SERVER_TIME_TOKEN,
+        updatedAt: SERVER_TIME_TOKEN,
+      },
+    }),
+    'ALLOW'
+  );
+  assert.equal(
+    simulateDirtyDozenDecision({
+      operation: 'get',
+      collection: 'workspaces',
+      docId: 'op-op-a',
+      auth: opB,
+      existing: { ownerUid: 'op-a', status: 'ACTIVE' },
+    }),
+    'PERMISSION_DENIED'
+  );
+
+  // 6. Named DB targeting isolation check
+  assert.equal(appletConfig.projectId, 'hypnic-factor-nlcf1');
+  assert.equal(appletConfig.firestoreDatabaseId, 'ai-studio-nexus-73f06e1c-b98d-46f6-97bb-34881026e5c2');
+  assert.equal(firebaseJson.firestore.length, 1);
+  assert.equal(firebaseJson.firestore[0].database, 'ai-studio-nexus-73f06e1c-b98d-46f6-97bb-34881026e5c2');
+  assert.notEqual(firebaseJson.firestore[0].database, 'ai-studio-6a32d158-9da5-4a95-8048-53f9ee9259ff');
 });
 

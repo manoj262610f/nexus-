@@ -68,6 +68,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['uid', 'email', 'updatedAt'])
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
         && data.updatedAt is timestamp;
     }
 
@@ -76,6 +77,7 @@ service cloud.firestore {
         && data.keys().hasOnly(['uid', 'email', 'grantedAt'])
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
         && data.grantedAt is timestamp;
     }
 
@@ -526,7 +528,7 @@ service cloud.firestore {
         && isValidUserPublicProfile(incoming())
         && incoming().uid == userId
         && incoming().uid == request.auth.uid
-        && (incoming().role == 'operator' || isAdmin())
+        && (incoming().role == 'operator' || isBootstrappedAdmin())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -537,16 +539,18 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          isBootstrappedAdmin() ||
           (isOwner(userId) && isUserProfileRenameAction())
         );
 
-      allow delete: if isVerifiedUser() && isValidId(userId) && isAdmin();
+      allow delete: if isValidId(userId) && isBootstrappedAdmin();
 
       // Split Collection: Isolated PII (/users/{userId}/private/info)
       match /private/{docId} {
-        allow get: if isSignedIn() && isValidId(userId) && docId == 'info' && (isOwner(userId) || isAdmin());
-        allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isBootstrappedAdmin());
+        allow get: if isSignedIn() && isValidId(userId) && docId == 'info' && (isOwner(userId) || isBootstrappedAdmin());
+        allow list: if isSignedIn()
+          && isValidId(userId)
+          && ((isOwner(userId) && resource.data.uid == request.auth.uid) || isBootstrappedAdmin());
 
         allow create: if isVerifiedUser()
           && isValidId(userId)
@@ -564,37 +568,35 @@ service cloud.firestore {
           && incoming().uid == existing().uid
           && incoming().updatedAt == request.time
           && (
-            isAdmin() ||
+            isBootstrappedAdmin() ||
             (isOwner(userId)
               && incoming().email == request.auth.token.email
               && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']))
           );
 
-        allow delete: if isVerifiedUser() && isValidId(userId) && docId == 'info' && isAdmin();
+        allow delete: if isValidId(userId) && docId == 'info' && isBootstrappedAdmin();
       }
     }
 
-    // Authoritative administrator registry
+    // Authoritative administrator registry (mutations strictly restricted to bootstrapped admin)
     match /admins/{adminUid} {
-      allow get: if isSignedIn() && isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow get: if isSignedIn() && isValidId(adminUid) && (isOwner(adminUid) || isBootstrappedAdmin());
       allow list: if false;
 
-      allow create: if isVerifiedUser()
+      allow create: if isBootstrappedAdmin()
         && isValidId(adminUid)
         && isValidAdminGrant(incoming())
         && incoming().uid == adminUid
-        && incoming().grantedAt == request.time
-        && (isBootstrappedAdmin() || isAdmin());
+        && incoming().grantedAt == request.time;
 
-      allow update: if isValidAdminGrant(incoming())
-        && isVerifiedUser()
+      allow update: if isBootstrappedAdmin()
+        && isValidAdminGrant(incoming())
         && isValidId(adminUid)
         && incoming().uid == existing().uid
         && incoming().grantedAt == existing().grantedAt
-        && (isBootstrappedAdmin() || isAdmin())
         && incoming().diff(existing()).affectedKeys().hasOnly(['email']);
 
-      allow delete: if isVerifiedUser() && isValidId(adminUid) && (isBootstrappedAdmin() || isAdmin());
+      allow delete: if isBootstrappedAdmin() && isValidId(adminUid);
     }
 
     // Operator workspaces (Parent Master Resource)
@@ -643,7 +645,8 @@ service cloud.firestore {
           && (isWorkspaceOwner(workspaceId) || isAdmin());
 
         allow list: if isSignedIn()
-          && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin());
+          && isShortId(workspaceId, 64)
+          && ((isWorkspaceOwner(workspaceId) && resource.data.ownerUid == request.auth.uid) || isBootstrappedAdmin());
 
         allow create: if isVerifiedUser()
           && isShortId(workspaceId, 64)
