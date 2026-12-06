@@ -453,7 +453,17 @@ service cloud.firestore {
         && data.eventId is string && data.eventId.size() >= 1 && data.eventId.size() <= 128
         && data.sourceId is string && data.sourceId.size() >= 1 && data.sourceId.size() <= 128
         && data.authMethod is string && data.authMethod in ['FIREBASE_ID_TOKEN', 'HMAC_SHA256']
-        && data.eventType is string && data.eventType.size() <= 80
+        && data.eventType is string
+        && data.eventType in [
+          'ORDER_WRITE_FAILURE',
+          'ORDER_STATUS_STALL',
+          'KITCHEN_QUEUE_LAG',
+          'MENU_SYNC_MISMATCH',
+          'NOTIFICATION_DELIVERY_FAILURE',
+          'CANTEEN_SETTINGS_CHANGED',
+          'CLIENT_RUNTIME_ERROR',
+          'SERVICE_LATENCY_SPIKE'
+        ]
         && data['service'] is string && data['service'].size() <= 120
         && data.severity is string && data.severity in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
         && data.occurredAt is string && data.occurredAt.size() <= 64
@@ -813,12 +823,7 @@ service cloud.firestore {
         && isValidNexusAuditLog(incoming())
         && incoming().id == auditId
         && incoming().serverUpdatedAt == request.time;
-      allow update: if isValidNexusAuditLog(incoming())
-        && isShortId(auditId, 64)
-        && isAdmin()
-        && incoming().id == existing().id
-        && incoming().serverUpdatedAt == request.time;
-      allow delete: if isShortId(auditId, 64) && isAdmin();
+      allow update, delete: if false;
     }
 
     match /nexus_system_events/{eventId} {
@@ -829,12 +834,7 @@ service cloud.firestore {
         && isValidNexusSystemEvent(incoming())
         && incoming().id == eventId
         && incoming().serverUpdatedAt == request.time;
-      allow update: if isValidNexusSystemEvent(incoming())
-        && isShortId(eventId, 64)
-        && isAdmin()
-        && incoming().id == existing().id
-        && incoming().serverUpdatedAt == request.time;
-      allow delete: if isShortId(eventId, 64) && isAdmin();
+      allow update, delete: if false;
     }
 
     match /nexus_state/{stateId} {
@@ -909,7 +909,7 @@ service cloud.firestore {
         && incoming().docKey == eventKey
         && incoming().serverUpdatedAt == request.time;
       allow update: if false;
-      allow delete: if isSha256Hex(eventKey) && isAdmin();
+      allow delete: if false;
     }
 
     match /nexus_rate_limits/{rateHash} {
