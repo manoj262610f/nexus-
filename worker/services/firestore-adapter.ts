@@ -49,6 +49,20 @@ export class FirestoreAdapterAuthError extends Error {
   }
 }
 
+export class FirestoreSchemaValidationError extends Error {
+  public readonly status = 400 as const;
+  public readonly code = 'FIRESTORE_SCHEMA_VALIDATION_ERROR';
+  public readonly collectionName: string;
+  public readonly docId: string;
+
+  constructor(collectionName: string, docId: string, message: string) {
+    super(`Firestore schema validation failed for ${collectionName}/${docId}: ${message}`);
+    this.name = 'FirestoreSchemaValidationError';
+    this.collectionName = collectionName;
+    this.docId = docId;
+  }
+}
+
 export interface NexusFirestoreConfig {
   projectId: string;
   databaseId: string;
@@ -417,8 +431,590 @@ const VALID_INCIDENT_STATUSES = new Set([
   'FAILED',
 ]);
 
+const VALID_RISK_LEVELS = new Set(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
+const VALID_INVESTIGATION_PROVIDERS = new Set(['GEMINI', 'DEMO_DETERMINISTIC']);
+const VALID_INVESTIGATION_STATUSES = new Set(['COMPLETED', 'INSUFFICIENT_EVIDENCE', 'ERROR']);
+const VALID_EVIDENCE_COMPLETENESS = new Set(['SUFFICIENT', 'PARTIAL', 'INSUFFICIENT']);
+const VALID_PLAN_STATUSES = new Set(['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'EXECUTED', 'SUPERSEDED']);
+const VALID_APPROVAL_STATUSES = new Set(['PENDING', 'APPROVED', 'REJECTED', 'MORE_EVIDENCE_REQUESTED', 'EXPIRED']);
+const VALID_EXECUTION_STATUSES = new Set(['SUCCESS', 'FAILED', 'PARTIAL_SUCCESS', 'CANCELLED', 'ROLLED_BACK']);
+const VALID_SYSTEM_EVENT_SEVERITIES = new Set(['INFO', 'WARNING', 'ERROR']);
+const VALID_ENV_MODES = new Set(['NORMAL', 'INCIDENT', 'RECOVERED']);
+const VALID_INTEGRATION_MODES = new Set(['SIMULATION', 'REAL_QBITE']);
+const VALID_TRIAGE_PRIORITIES = new Set(['P1', 'P2', 'P3', 'P4']);
+const VALID_ESCALATION_LEVELS = new Set(['L1_MONITOR', 'L2_SRE_ONCALL', 'L3_SERVICE_OWNER']);
+const VALID_TICKET_STATUSES = new Set([
+  'NEW',
+  'TRIAGED',
+  'INVESTIGATING',
+  'AWAITING_APPROVAL',
+  'EXECUTING',
+  'VERIFYING',
+  'RESOLVED',
+  'FAILED',
+  'REJECTED',
+  'ESCALATED',
+  'REOPENED',
+]);
+const VALID_QBITE_AUTH_METHODS = new Set(['FIREBASE_ID_TOKEN', 'HMAC_SHA256']);
+
+const SHORT_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
+const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/;
+
 function nonEmptyStr(val: unknown): string | null {
   return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null;
+}
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function assertKeys(
+  col: string,
+  docId: string,
+  data: Record<string, unknown>,
+  required: string[],
+  allowed: string[]
+): void {
+  const keys = Object.keys(data);
+  for (const reqKey of required) {
+    if (!(reqKey in data)) {
+      throw new FirestoreSchemaValidationError(col, docId, `Missing required field "${reqKey}".`);
+    }
+  }
+  for (const key of keys) {
+    if (!allowed.includes(key)) {
+      throw new FirestoreSchemaValidationError(col, docId, `Unexpected field "${key}".`);
+    }
+  }
+}
+
+function assertString(
+  col: string,
+  docId: string,
+  data: Record<string, unknown>,
+  field: string,
+  maxLen: number,
+  minLen = 0
+): string {
+  const val = data[field];
+  if (typeof val !== 'string') {
+    throw new FirestoreSchemaValidationError(col, docId, `Field "${field}" must be a string.`);
+  }
+  if (val.length < minLen || val.length > maxLen) {
+    throw new FirestoreSchemaValidationError(
+      col,
+      docId,
+      `Field "${field}" length (${val.length}) must be between ${minLen} and ${maxLen}.`
+    );
+  }
+  return val;
+}
+
+function assertOptionalString(
+  col: string,
+  docId: string,
+  data: Record<string, unknown>,
+  field: string,
+  maxLen: number
+): void {
+  const val = data[field];
+  if (val === null || val === undefined) return;
+  if (typeof val !== 'string' || val.length > maxLen) {
+    throw new FirestoreSchemaValidationError(
+      col,
+      docId,
+      `Optional field "${field}" must be null or string <= ${maxLen} chars.`
+    );
+  }
+}
+
+function assertEnum(
+  col: string,
+  docId: string,
+  data: Record<string, unknown>,
+  field: string,
+  allowed: Set<string>
+): void {
+  const val = data[field];
+  if (typeof val !== 'string' || !allowed.has(val)) {
+    throw new FirestoreSchemaValidationError(col, docId, `Field "${field}" has invalid enum value "${String(val)}".`);
+  }
+}
+
+function assertInt(
+  col: string,
+  docId: string,
+  data: Record<string, unknown>,
+  field: string,
+  min?: number,
+  max?: number
+): void {
+  const val = data[field];
+  if (typeof val !== 'number' || !Number.isInteger(val)) {
+    throw new FirestoreSchemaValidationError(col, docId, `Field "${field}" must be an integer.`);
+  }
+  if (min !== undefined && val < min) {
+    throw new FirestoreSchemaValidationError(col, docId, `Field "${field}" (${val}) must be >= ${min}.`);
+  }
+  if (max !== undefined && val > max) {
+    throw new FirestoreSchemaValidationError(col, docId, `Field "${field}" (${val}) must be <= ${max}.`);
+  }
+}
+
+function assertBool(col: string, docId: string, data: Record<string, unknown>, field: string): void {
+  if (typeof data[field] !== 'boolean') {
+    throw new FirestoreSchemaValidationError(col, docId, `Field "${field}" must be a boolean.`);
+  }
+}
+
+function assertArray(col: string, docId: string, data: Record<string, unknown>, field: string): void {
+  if (!Array.isArray(data[field])) {
+    throw new FirestoreSchemaValidationError(col, docId, `Field "${field}" must be an array.`);
+  }
+}
+
+function assertMap(
+  col: string,
+  docId: string,
+  data: Record<string, unknown>,
+  field: string,
+  nullable = false
+): void {
+  const val = data[field];
+  if (nullable && val === null) return;
+  if (!isPlainObject(val)) {
+    throw new FirestoreSchemaValidationError(
+      col,
+      docId,
+      `Field "${field}" must be ${nullable ? 'null or ' : ''}a map/object.`
+    );
+  }
+}
+
+function assertShortIdMatch(col: string, docId: string, fieldValue: unknown, fieldName = 'id'): void {
+  if (!SHORT_ID_REGEX.test(docId)) {
+    throw new FirestoreSchemaValidationError(
+      col,
+      docId,
+      `Document ID "${docId}" does not match ^[a-zA-Z0-9_-]{1,64}$.`
+    );
+  }
+  if (typeof fieldValue !== 'string' || fieldValue !== docId) {
+    throw new FirestoreSchemaValidationError(
+      col,
+      docId,
+      `Field "${fieldName}" (${String(fieldValue)}) must equal document ID "${docId}".`
+    );
+  }
+}
+
+export function validateNexusDocumentForWrite(
+  collectionName: string,
+  docId: string,
+  data: Record<string, unknown>
+): void {
+  switch (collectionName) {
+    case 'nexus_incidents': {
+      const keys = [
+        'id', 'title', 'description', 'category', 'severity', 'status',
+        'affectedApplication', 'affectedService', 'environment', 'source', 'reporter',
+        'isDemo', 'syntheticTelemetry', 'acknowledgedAt', 'resolvedAt', 'createdAt', 'updatedAt',
+      ];
+      assertKeys(collectionName, docId, data, keys, keys);
+      assertShortIdMatch(collectionName, docId, data.id);
+      assertString(collectionName, docId, data, 'title', 240, 1);
+      assertString(collectionName, docId, data, 'description', 4000, 1);
+      assertEnum(collectionName, docId, data, 'category', VALID_INCIDENT_CATEGORIES);
+      assertEnum(collectionName, docId, data, 'severity', VALID_INCIDENT_SEVERITIES);
+      assertEnum(collectionName, docId, data, 'status', VALID_INCIDENT_STATUSES);
+      assertString(collectionName, docId, data, 'affectedApplication', 160);
+      assertString(collectionName, docId, data, 'affectedService', 160);
+      assertString(collectionName, docId, data, 'environment', 80);
+      assertString(collectionName, docId, data, 'source', 120);
+      assertString(collectionName, docId, data, 'reporter', 120);
+      assertBool(collectionName, docId, data, 'isDemo');
+      assertMap(collectionName, docId, data, 'syntheticTelemetry', true);
+      assertOptionalString(collectionName, docId, data, 'acknowledgedAt', 64);
+      assertOptionalString(collectionName, docId, data, 'resolvedAt', 64);
+      assertString(collectionName, docId, data, 'createdAt', 64, 1);
+      assertString(collectionName, docId, data, 'updatedAt', 64, 1);
+      return;
+    }
+
+    case 'nexus_incident_notes': {
+      const keys = ['id', 'incidentId', 'author', 'content', 'createdAt'];
+      assertKeys(collectionName, docId, data, keys, keys);
+      assertShortIdMatch(collectionName, docId, data.id);
+      const incId = assertString(collectionName, docId, data, 'incidentId', 64, 1);
+      if (!SHORT_ID_REGEX.test(incId)) {
+        throw new FirestoreSchemaValidationError(collectionName, docId, 'Invalid incidentId format.');
+      }
+      assertString(collectionName, docId, data, 'author', 120, 1);
+      assertString(collectionName, docId, data, 'content', 2000, 1);
+      assertString(collectionName, docId, data, 'createdAt', 64, 1);
+      return;
+    }
+
+    case 'nexus_diagnostic_logs': {
+      const keys = [
+        'id', 'incidentId', 'sourceName', 'rawContent', 'parsedEntries', 'analysisSummary',
+        'entryCount', 'errorCount', 'warningCount', 'submittedBy', 'createdAt',
+      ];
+      assertKeys(collectionName, docId, data, keys, keys);
+      assertShortIdMatch(collectionName, docId, data.id);
+      const incId = assertString(collectionName, docId, data, 'incidentId', 64, 1);
+      if (!SHORT_ID_REGEX.test(incId)) {
+        throw new FirestoreSchemaValidationError(collectionName, docId, 'Invalid incidentId format.');
+      }
+      assertString(collectionName, docId, data, 'sourceName', 160);
+      assertString(collectionName, docId, data, 'rawContent', 120000);
+      assertArray(collectionName, docId, data, 'parsedEntries');
+      assertMap(collectionName, docId, data, 'analysisSummary');
+      assertInt(collectionName, docId, data, 'entryCount', 0);
+      assertInt(collectionName, docId, data, 'errorCount', 0);
+      assertInt(collectionName, docId, data, 'warningCount', 0);
+      assertString(collectionName, docId, data, 'submittedBy', 120);
+      assertString(collectionName, docId, data, 'createdAt', 64, 1);
+      return;
+    }
+
+    case 'nexus_investigations': {
+      const keys = [
+        'id', 'incidentId', 'provider', 'engineName', 'modelName', 'status',
+        'apiStatus', 'apiStatusDetail', 'fallbackUsed', 'logsAnalyzedCount',
+        'logBundlesCount', 'evidenceCompleteness', 'stages', 'report', 'createdAt',
+      ];
+      assertKeys(collectionName, docId, data, keys, keys);
+      assertShortIdMatch(collectionName, docId, data.id);
+      const incId = assertString(collectionName, docId, data, 'incidentId', 64, 1);
+      if (!SHORT_ID_REGEX.test(incId)) {
+        throw new FirestoreSchemaValidationError(collectionName, docId, 'Invalid incidentId format.');
+      }
+      assertEnum(collectionName, docId, data, 'provider', VALID_INVESTIGATION_PROVIDERS);
+      assertString(collectionName, docId, data, 'engineName', 120);
+      assertString(collectionName, docId, data, 'modelName', 120);
+      assertEnum(collectionName, docId, data, 'status', VALID_INVESTIGATION_STATUSES);
+      assertString(collectionName, docId, data, 'apiStatus', 64);
+      assertString(collectionName, docId, data, 'apiStatusDetail', 1000);
+      assertBool(collectionName, docId, data, 'fallbackUsed');
+      assertInt(collectionName, docId, data, 'logsAnalyzedCount');
+      assertInt(collectionName, docId, data, 'logBundlesCount');
+      assertEnum(collectionName, docId, data, 'evidenceCompleteness', VALID_EVIDENCE_COMPLETENESS);
+      assertArray(collectionName, docId, data, 'stages');
+      assertMap(collectionName, docId, data, 'report');
+      assertString(collectionName, docId, data, 'createdAt', 64, 1);
+      return;
+    }
+
+    case 'nexus_recovery_plans': {
+      const required = [
+        'id', 'incidentId', 'investigationId', 'actionType', 'actionName', 'actionDescription',
+        'expectedResult', 'rationale', 'riskLevel', 'requiredPermissions', 'preChecks',
+        'postChecks', 'steps', 'rollbackRecommendation', 'approvalRequired', 'planHash',
+        'status', 'createdAt', 'updatedAt',
+      ];
+      const allowed = [...required, 'runbookId', 'runbookName'];
+      assertKeys(collectionName, docId, data, required, allowed);
+      assertShortIdMatch(collectionName, docId, data.id);
+      const incId = assertString(collectionName, docId, data, 'incidentId', 64, 1);
+      if (!SHORT_ID_REGEX.test(incId)) {
+        throw new FirestoreSchemaValidationError(collectionName, docId, 'Invalid incidentId format.');
+      }
+      assertOptionalString(collectionName, docId, data, 'investigationId', 64);
+      assertString(collectionName, docId, data, 'actionType', 80);
+      assertString(collectionName, docId, data, 'actionName', 240);
+      assertString(collectionName, docId, data, 'actionDescription', 2000);
+      assertString(collectionName, docId, data, 'expectedResult', 1000);
+      assertString(collectionName, docId, data, 'rationale', 2000);
+      assertEnum(collectionName, docId, data, 'riskLevel', VALID_RISK_LEVELS);
+      assertString(collectionName, docId, data, 'requiredPermissions', 240);
+      assertArray(collectionName, docId, data, 'preChecks');
+      assertArray(collectionName, docId, data, 'postChecks');
+      assertArray(collectionName, docId, data, 'steps');
+      assertString(collectionName, docId, data, 'rollbackRecommendation', 1000);
+      assertBool(collectionName, docId, data, 'approvalRequired');
+      assertString(collectionName, docId, data, 'planHash', 128);
+      if ('runbookId' in data) assertOptionalString(collectionName, docId, data, 'runbookId', 64);
+      if ('runbookName' in data) assertOptionalString(collectionName, docId, data, 'runbookName', 180);
+      assertEnum(collectionName, docId, data, 'status', VALID_PLAN_STATUSES);
+      assertString(collectionName, docId, data, 'createdAt', 64, 1);
+      assertString(collectionName, docId, data, 'updatedAt', 64, 1);
+      return;
+    }
+
+    case 'nexus_approvals': {
+      const keys = [
+        'id', 'incidentId', 'recoveryPlanId', 'requestedAction', 'riskLevel',
+        'planHashAtRequest', 'status', 'requestedBy', 'requestedAt', 'expiresAt',
+        'decidedBy', 'decisionNote', 'decidedAt',
+      ];
+      assertKeys(collectionName, docId, data, keys, keys);
+      assertShortIdMatch(collectionName, docId, data.id);
+      for (const relIdField of ['incidentId', 'recoveryPlanId']) {
+        const relId = assertString(collectionName, docId, data, relIdField, 64, 1);
+        if (!SHORT_ID_REGEX.test(relId)) {
+          throw new FirestoreSchemaValidationError(collectionName, docId, `Invalid ${relIdField} format.`);
+        }
+      }
+      assertString(collectionName, docId, data, 'requestedAction', 240);
+      assertEnum(collectionName, docId, data, 'riskLevel', VALID_RISK_LEVELS);
+      assertString(collectionName, docId, data, 'planHashAtRequest', 128);
+      assertEnum(collectionName, docId, data, 'status', VALID_APPROVAL_STATUSES);
+      assertString(collectionName, docId, data, 'requestedBy', 120);
+      assertString(collectionName, docId, data, 'requestedAt', 64, 1);
+      assertString(collectionName, docId, data, 'expiresAt', 64, 1);
+      assertOptionalString(collectionName, docId, data, 'decidedBy', 120);
+      assertOptionalString(collectionName, docId, data, 'decisionNote', 1500);
+      assertOptionalString(collectionName, docId, data, 'decidedAt', 64);
+      return;
+    }
+
+    case 'nexus_executions': {
+      const keys = [
+        'id', 'incidentId', 'recoveryPlanId', 'approvalId', 'actionType', 'runbookId',
+        'simulated', 'status', 'cancelled', 'rolledBack', 'startedAt', 'completedAt',
+        'stepResults', 'executionLogs', 'verification',
+      ];
+      assertKeys(collectionName, docId, data, keys, keys);
+      assertShortIdMatch(collectionName, docId, data.id);
+      for (const relIdField of ['incidentId', 'recoveryPlanId', 'approvalId']) {
+        const relId = assertString(collectionName, docId, data, relIdField, 64, 1);
+        if (!SHORT_ID_REGEX.test(relId)) {
+          throw new FirestoreSchemaValidationError(collectionName, docId, `Invalid ${relIdField} format.`);
+        }
+      }
+      assertString(collectionName, docId, data, 'actionType', 80);
+      assertOptionalString(collectionName, docId, data, 'runbookId', 64);
+      if (data.simulated !== true) {
+        throw new FirestoreSchemaValidationError(
+          collectionName,
+          docId,
+          'Execution records are strictly restricted to simulated === true.'
+        );
+      }
+      assertEnum(collectionName, docId, data, 'status', VALID_EXECUTION_STATUSES);
+      assertBool(collectionName, docId, data, 'cancelled');
+      assertBool(collectionName, docId, data, 'rolledBack');
+      assertString(collectionName, docId, data, 'startedAt', 64, 1);
+      assertString(collectionName, docId, data, 'completedAt', 64, 1);
+      assertArray(collectionName, docId, data, 'stepResults');
+      assertArray(collectionName, docId, data, 'executionLogs');
+      assertMap(collectionName, docId, data, 'verification');
+      return;
+    }
+
+    case 'nexus_audit_logs': {
+      const keys = ['id', 'incidentId', 'eventType', 'actor', 'description', 'metadata', 'createdAt'];
+      assertKeys(collectionName, docId, data, keys, keys);
+      assertShortIdMatch(collectionName, docId, data.id);
+      assertOptionalString(collectionName, docId, data, 'incidentId', 64);
+      if (typeof data.incidentId === 'string' && !SHORT_ID_REGEX.test(data.incidentId)) {
+        throw new FirestoreSchemaValidationError(collectionName, docId, 'Invalid incidentId format.');
+      }
+      assertString(collectionName, docId, data, 'eventType', 80, 1);
+      assertString(collectionName, docId, data, 'actor', 120, 1);
+      assertString(collectionName, docId, data, 'description', 2000);
+      assertMap(collectionName, docId, data, 'metadata');
+      assertString(collectionName, docId, data, 'createdAt', 64, 1);
+      return;
+    }
+
+    case 'nexus_system_events': {
+      const keys = ['id', 'component', 'severity', 'message', 'details', 'createdAt'];
+      assertKeys(collectionName, docId, data, keys, keys);
+      assertShortIdMatch(collectionName, docId, data.id);
+      assertString(collectionName, docId, data, 'component', 120, 1);
+      assertEnum(collectionName, docId, data, 'severity', VALID_SYSTEM_EVENT_SEVERITIES);
+      assertString(collectionName, docId, data, 'message', 2000);
+      assertMap(collectionName, docId, data, 'details');
+      assertString(collectionName, docId, data, 'createdAt', 64, 1);
+      return;
+    }
+
+    case 'nexus_state': {
+      const keys = ['id', 'environmentMode', 'integrationMode', 'lastIntegrationTest', 'updatedAt'];
+      assertKeys(collectionName, docId, data, keys, keys);
+      if (docId !== 'default' || data.id !== 'default') {
+        throw new FirestoreSchemaValidationError(
+          collectionName,
+          docId,
+          'nexus_state only permits document ID "default".'
+        );
+      }
+      assertEnum(collectionName, docId, data, 'environmentMode', VALID_ENV_MODES);
+      assertEnum(collectionName, docId, data, 'integrationMode', VALID_INTEGRATION_MODES);
+      assertMap(collectionName, docId, data, 'lastIntegrationTest', true);
+      assertString(collectionName, docId, data, 'updatedAt', 64, 1);
+      return;
+    }
+
+    case 'nexus_runbooks': {
+      const keys = [
+        'id', 'name', 'description', 'category', 'targetServices', 'triggerConditions',
+        'preconditions', 'diagnosticSteps', 'recoveryActions', 'actionType', 'riskLevel',
+        'approvalPolicy', 'expectedResults', 'verificationCriteria', 'rollbackInstructions',
+        'isCustom', 'updatedAt',
+      ];
+      assertKeys(collectionName, docId, data, keys, keys);
+      assertShortIdMatch(collectionName, docId, data.id);
+      assertString(collectionName, docId, data, 'name', 180, 1);
+      assertString(collectionName, docId, data, 'description', 2000, 1);
+      assertString(collectionName, docId, data, 'category', 64, 1);
+      for (const listField of [
+        'targetServices',
+        'triggerConditions',
+        'preconditions',
+        'diagnosticSteps',
+        'recoveryActions',
+        'verificationCriteria',
+      ]) {
+        assertArray(collectionName, docId, data, listField);
+      }
+      assertString(collectionName, docId, data, 'actionType', 80, 1);
+      assertEnum(collectionName, docId, data, 'riskLevel', VALID_RISK_LEVELS);
+      assertString(collectionName, docId, data, 'approvalPolicy', 300);
+      assertString(collectionName, docId, data, 'expectedResults', 1000);
+      assertString(collectionName, docId, data, 'rollbackInstructions', 1000);
+      assertBool(collectionName, docId, data, 'isCustom');
+      assertString(collectionName, docId, data, 'updatedAt', 64, 1);
+      return;
+    }
+
+    case 'nexus_triage_results': {
+      const required = [
+        'id', 'incidentId', 'detectedIssue', 'category', 'severity', 'priority',
+        'affectedService', 'businessImpact', 'confidenceScore', 'evidenceSummary',
+        'recommendedNextAction', 'recommendedRunbookId', 'provider', 'autoProcessed', 'createdAt',
+      ];
+      const allowed = [...required, 'escalationLevel', 'escalationReason', 'troubleshootingSteps'];
+      assertKeys(collectionName, docId, data, required, allowed);
+      assertShortIdMatch(collectionName, docId, data.id);
+      const incId = assertString(collectionName, docId, data, 'incidentId', 64, 1);
+      if (!SHORT_ID_REGEX.test(incId)) {
+        throw new FirestoreSchemaValidationError(collectionName, docId, 'Invalid incidentId format.');
+      }
+      assertString(collectionName, docId, data, 'detectedIssue', 500, 1);
+      assertString(collectionName, docId, data, 'category', 64, 1);
+      assertEnum(collectionName, docId, data, 'severity', VALID_INCIDENT_SEVERITIES);
+      assertEnum(collectionName, docId, data, 'priority', VALID_TRIAGE_PRIORITIES);
+      assertString(collectionName, docId, data, 'affectedService', 160, 1);
+      assertString(collectionName, docId, data, 'businessImpact', 1000);
+      assertInt(collectionName, docId, data, 'confidenceScore', 0, 100);
+      assertString(collectionName, docId, data, 'evidenceSummary', 2000);
+      assertString(collectionName, docId, data, 'recommendedNextAction', 500);
+      assertOptionalString(collectionName, docId, data, 'recommendedRunbookId', 64);
+      if ('escalationLevel' in data && data.escalationLevel !== undefined) {
+        assertEnum(collectionName, docId, data, 'escalationLevel', VALID_ESCALATION_LEVELS);
+      }
+      if ('escalationReason' in data && data.escalationReason !== undefined) {
+        assertOptionalString(collectionName, docId, data, 'escalationReason', 1000);
+      }
+      if ('troubleshootingSteps' in data && data.troubleshootingSteps !== undefined) {
+        assertArray(collectionName, docId, data, 'troubleshootingSteps');
+      }
+      assertString(collectionName, docId, data, 'provider', 64, 1);
+      assertBool(collectionName, docId, data, 'autoProcessed');
+      assertString(collectionName, docId, data, 'createdAt', 64, 1);
+      return;
+    }
+
+    case 'nexus_tickets': {
+      const keys = [
+        'id', 'incidentId', 'title', 'description', 'category', 'severity', 'priority',
+        'status', 'assignedTeam', 'assignedOperator', 'affectedService', 'aiDiagnosis',
+        'selectedRunbookId', 'selectedRunbookName', 'approvalStatus', 'executionStatus',
+        'verificationResult', 'resolutionNotes', 'activityHistory', 'createdAt', 'updatedAt',
+      ];
+      assertKeys(collectionName, docId, data, keys, keys);
+      assertShortIdMatch(collectionName, docId, data.id);
+      const incId = assertString(collectionName, docId, data, 'incidentId', 64, 1);
+      if (!SHORT_ID_REGEX.test(incId)) {
+        throw new FirestoreSchemaValidationError(collectionName, docId, 'Invalid incidentId format.');
+      }
+      assertString(collectionName, docId, data, 'title', 240, 1);
+      assertString(collectionName, docId, data, 'description', 4000);
+      assertString(collectionName, docId, data, 'category', 64, 1);
+      assertEnum(collectionName, docId, data, 'severity', VALID_INCIDENT_SEVERITIES);
+      assertEnum(collectionName, docId, data, 'priority', VALID_TRIAGE_PRIORITIES);
+      assertEnum(collectionName, docId, data, 'status', VALID_TICKET_STATUSES);
+      assertString(collectionName, docId, data, 'assignedTeam', 120);
+      assertString(collectionName, docId, data, 'assignedOperator', 120);
+      assertString(collectionName, docId, data, 'affectedService', 160);
+      assertOptionalString(collectionName, docId, data, 'aiDiagnosis', 2000);
+      assertOptionalString(collectionName, docId, data, 'selectedRunbookId', 64);
+      assertOptionalString(collectionName, docId, data, 'selectedRunbookName', 180);
+      assertString(collectionName, docId, data, 'approvalStatus', 64);
+      assertString(collectionName, docId, data, 'executionStatus', 64);
+      assertOptionalString(collectionName, docId, data, 'verificationResult', 1000);
+      assertOptionalString(collectionName, docId, data, 'resolutionNotes', 2000);
+      assertArray(collectionName, docId, data, 'activityHistory');
+      assertString(collectionName, docId, data, 'createdAt', 64, 1);
+      assertString(collectionName, docId, data, 'updatedAt', 64, 1);
+      return;
+    }
+
+    case 'nexus_qbite_events': {
+      const keys = [
+        'docKey', 'ingestId', 'eventId', 'sourceId', 'authMethod', 'eventType',
+        'service', 'severity', 'occurredAt', 'receivedAt', 'summary', 'metrics', 'simulated',
+      ];
+      assertKeys(collectionName, docId, data, keys, keys);
+      if (!SHA256_HEX_REGEX.test(docId) || data.docKey !== docId) {
+        throw new FirestoreSchemaValidationError(
+          collectionName,
+          docId,
+          'docKey must be a 64-char lowercase SHA-256 hex string matching docId.'
+        );
+      }
+      const ingestId = assertString(collectionName, docId, data, 'ingestId', 64, 1);
+      if (!SHORT_ID_REGEX.test(ingestId)) {
+        throw new FirestoreSchemaValidationError(collectionName, docId, 'Invalid ingestId format.');
+      }
+      assertString(collectionName, docId, data, 'eventId', 128, 1);
+      assertString(collectionName, docId, data, 'sourceId', 128, 1);
+      assertEnum(collectionName, docId, data, 'authMethod', VALID_QBITE_AUTH_METHODS);
+      assertString(collectionName, docId, data, 'eventType', 80, 1);
+      assertString(collectionName, docId, data, 'service', 120, 1);
+      assertEnum(collectionName, docId, data, 'severity', VALID_INCIDENT_SEVERITIES);
+      assertString(collectionName, docId, data, 'occurredAt', 64, 1);
+      assertString(collectionName, docId, data, 'receivedAt', 64, 1);
+      assertString(collectionName, docId, data, 'summary', 1000);
+      assertMap(collectionName, docId, data, 'metrics');
+      if (data.simulated !== false) {
+        throw new FirestoreSchemaValidationError(
+          collectionName,
+          docId,
+          'QBite operational events must have simulated === false.'
+        );
+      }
+      return;
+    }
+
+    case 'nexus_rate_limits': {
+      const keys = ['rateKeyHash', 'rateKey', 'windowStartMs', 'requestCount', 'updatedAt'];
+      assertKeys(collectionName, docId, data, keys, keys);
+      if (!SHA256_HEX_REGEX.test(docId) || data.rateKeyHash !== docId) {
+        throw new FirestoreSchemaValidationError(
+          collectionName,
+          docId,
+          'rateKeyHash must be a 64-char lowercase SHA-256 hex string matching docId.'
+        );
+      }
+      assertString(collectionName, docId, data, 'rateKey', 200, 1);
+      assertInt(collectionName, docId, data, 'windowStartMs', 0);
+      assertInt(collectionName, docId, data, 'requestCount', 1);
+      assertString(collectionName, docId, data, 'updatedAt', 64, 1);
+      return;
+    }
+
+    default:
+      throw new FirestoreSchemaValidationError(
+        collectionName,
+        docId,
+        `Writes to unauthorized collection "${collectionName}" are blocked.`
+      );
+  }
 }
 
 interface FirestoreDocMeta {
@@ -722,6 +1318,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     data: Record<string, unknown>,
     precondition?: { exists?: boolean; updateTime?: string }
   ): FirestoreCommitWrite {
+    validateNexusDocumentForWrite(collectionName, docId, data);
     const write: FirestoreCommitWrite = {
       update: {
         name: this.docName(collectionName, docId),
@@ -1724,6 +2321,13 @@ export class FirestoreStorageAdapter implements StorageAdapter {
   }
 
   public async addExecution(execution: ExecutionRecord): Promise<void> {
+    if (execution.simulated !== true) {
+      throw new FirestoreSchemaValidationError(
+        'nexus_executions',
+        execution.id || 'unknown',
+        'Execution records must explicitly set simulated === true.'
+      );
+    }
     const normalized: ExecutionRecord = {
       ...execution,
       runbookId: execution.runbookId ?? null,
@@ -1742,8 +2346,22 @@ export class FirestoreStorageAdapter implements StorageAdapter {
   }
 
   public async updateExecution(executionId: string, patch: Partial<ExecutionRecord>): Promise<void> {
+    if (patch.simulated !== undefined && patch.simulated !== true) {
+      throw new FirestoreSchemaValidationError(
+        'nexus_executions',
+        executionId || 'unknown',
+        'Execution records cannot set simulated to false.'
+      );
+    }
     const current = await this.getExecution(executionId);
     if (!current) return;
+    if (current.simulated !== true) {
+      throw new FirestoreSchemaValidationError(
+        'nexus_executions',
+        executionId || 'unknown',
+        'Existing execution record must have simulated === true.'
+      );
+    }
     const updated: ExecutionRecord = {
       ...current,
       ...patch,
@@ -1983,7 +2601,10 @@ export class FirestoreStorageAdapter implements StorageAdapter {
       incidentId: audit.incidentId ?? null,
       metadata: audit.metadata || {},
     };
-    const purpose = this.options.preferServiceAccountOnly ? 'service' : 'interactive';
+    const purpose =
+      this.options.allowServiceAccountFallback || this.options.preferServiceAccountOnly
+        ? 'service'
+        : 'interactive';
     await this.commitWrites(
       [
         this.buildUpsertWrite(
@@ -2022,7 +2643,10 @@ export class FirestoreStorageAdapter implements StorageAdapter {
       ...event,
       details: event.details || {},
     };
-    const purpose = this.options.preferServiceAccountOnly ? 'service' : 'interactive';
+    const purpose =
+      this.options.allowServiceAccountFallback || this.options.preferServiceAccountOnly
+        ? 'service'
+        : 'interactive';
     await this.commitWrites(
       [
         this.buildUpsertWrite(
@@ -2060,8 +2684,18 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     duplicate: boolean;
     event: QBiteOperationalEventRecord;
   }> {
+    if (event.simulated !== false) {
+      throw new FirestoreSchemaValidationError(
+        'nexus_qbite_events',
+        event.ingestId || event.eventId || 'unknown',
+        'QBite operational events must explicitly set simulated === false.'
+      );
+    }
     const docKey = await sha256Hex(`${event.sourceId}|${event.eventId}`);
-    const purpose = this.options.preferServiceAccountOnly ? 'service' : 'interactive';
+    const purpose =
+      this.options.allowServiceAccountFallback || this.options.preferServiceAccountOnly
+        ? 'service'
+        : 'interactive';
 
     const docPayload = {
       docKey,
@@ -2076,7 +2710,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
       receivedAt: event.receivedAt,
       summary: event.summary,
       metrics: event.metrics || {},
-      simulated: false,
+      simulated: event.simulated,
     };
 
     try {
@@ -2139,7 +2773,10 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     const windowMs = Math.max(1, Math.round(params.windowSeconds)) * 1000;
     const nowIso = new Date(nowMs).toISOString();
     const rateKeyHash = await sha256Hex(params.key);
-    const purpose = this.options.preferServiceAccountOnly ? 'service' : 'interactive';
+    const purpose =
+      this.options.allowServiceAccountFallback || this.options.preferServiceAccountOnly
+        ? 'service'
+        : 'interactive';
 
     const maxAttempts = 3;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {

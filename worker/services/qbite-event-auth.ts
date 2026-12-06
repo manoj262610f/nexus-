@@ -575,9 +575,15 @@ export async function extractClientIpKey(request: Request, env: WorkerEnv): Prom
   return `ip:${hashed}`;
 }
 
+const DEFAULT_NEXUS_UI_ORIGINS = [
+  'https://nexus.manojreddy8022.workers.dev',
+  'https://ais-dev-5vs3ykmsoq7ezvriccbr4r-316718521676.asia-southeast1.run.app',
+  'https://ais-pre-5vs3ykmsoq7ezvriccbr4r-316718521676.asia-southeast1.run.app',
+];
+
 function buildAllowedOriginSet(request: Request, env: WorkerEnv): Set<string> {
   const isProd = env.ENVIRONMENT === 'production';
-  const configured = (env.QBITE_ALLOWED_ORIGINS || DEFAULT_ALLOWED_ORIGIN)
+  const configuredQbite = (env.QBITE_ALLOWED_ORIGINS || DEFAULT_ALLOWED_ORIGIN)
     .split(',')
     .map((s) => s.trim().replace(/\/+$/, ''))
     .filter((s) => {
@@ -586,7 +592,20 @@ function buildAllowedOriginSet(request: Request, env: WorkerEnv): Set<string> {
       return s.startsWith('https://') || s.startsWith('http://');
     });
 
-  const allowlist = new Set<string>(configured);
+  const configuredNexus = (env.NEXUS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().replace(/\/+$/, ''))
+    .filter((s) => {
+      if (!s || s === '*') return false;
+      if (isProd) return s.startsWith('https://');
+      return s.startsWith('https://') || s.startsWith('http://');
+    });
+
+  const allowlist = new Set<string>([
+    ...DEFAULT_NEXUS_UI_ORIGINS,
+    ...configuredQbite,
+    ...configuredNexus,
+  ]);
 
   try {
     const reqOrigin = new URL(request.url).origin;

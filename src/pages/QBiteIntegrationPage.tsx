@@ -13,7 +13,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ToastMessage } from '../components/Toast';
 import { useOperatingMode } from '../context/OperatingModeContext';
 import { nexusApi } from '../services/api';
-import type { IntegrationStatusReport, QBiteIntegrationMode } from '../types/nexus';
+import type { IntegrationStatusReport, QBiteIntegrationMode, QBiteOperationalEventRecord } from '../types/nexus';
 
 interface QBiteIntegrationPageProps {
   operatorName: string;
@@ -24,6 +24,7 @@ interface QBiteIntegrationPageProps {
 export function QBiteIntegrationPage({ operatorName, onRefreshShell, onToast }: QBiteIntegrationPageProps) {
   const { isDemoMode } = useOperatingMode();
   const [report, setReport] = useState<IntegrationStatusReport | null>(null);
+  const [ingestedEvents, setIngestedEvents] = useState<QBiteOperationalEventRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [testing, setTesting] = useState(false);
   const [switchingMode, setSwitchingMode] = useState(false);
@@ -34,6 +35,16 @@ export function QBiteIntegrationPage({ operatorName, onRefreshShell, onToast }: 
     try {
       const res = await nexusApi.getIntegrationStatus();
       setReport(res.integration);
+      if (!isDemoMode) {
+        try {
+          const evRes = await nexusApi.listQBiteEvents(20);
+          setIngestedEvents(evRes.events || []);
+        } catch {
+          setIngestedEvents([]);
+        }
+      } else {
+        setIngestedEvents([]);
+      }
     } catch (err) {
       onToast('error', 'Failed to load QBite integration status', err instanceof Error ? err.message : undefined);
     } finally {
@@ -230,6 +241,42 @@ export function QBiteIntegrationPage({ operatorName, onRefreshShell, onToast }: 
             <p className="text-slate-400 text-[11px]">Read-only telemetry strictly isolated from writes and student PII</p>
           </div>
         </div>
+
+        {report.eventIngestion && (
+          <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-cyan-400">
+                QBITE OPERATIONAL TELEMETRY INGEST ({report.eventIngestion.endpoint})
+              </span>
+              <span className="font-mono text-slate-300">
+                {report.eventIngestion.totalIngestedEvents} event(s) stored · HMAC{' '}
+                {report.eventIngestion.hmacConfigured ? 'CONFIGURED' : 'NOT_CONFIGURED'}
+              </span>
+            </div>
+            {ingestedEvents.length === 0 ? (
+              <p className="text-[11px] text-slate-400">
+                {isDemoMode
+                  ? 'Switch to LIVE MODE and sign in as the authorized NEXUS operator to inspect persisted QBite telemetry events.'
+                  : 'No live QBite operational telemetry events recorded yet. Authenticated admin/HMAC events appear here with student PII stripped.'}
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-800/80 max-h-60 overflow-y-auto">
+                {ingestedEvents.map((ev) => (
+                  <div key={ev.ingestId} className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="font-mono text-cyan-300 mr-2">{ev.eventType}</span>
+                      <span className="font-mono text-slate-400 mr-2">[{ev.service}]</span>
+                      <span className="text-slate-200">{ev.summary}</span>
+                    </div>
+                    <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                      {ev.severity} · {ev.authMethod}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {lastChecks.length > 0 && (
           <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-2 text-xs">

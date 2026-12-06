@@ -12,7 +12,7 @@ import {
   isQBiteOriginAllowed,
   resolveQBiteEventCorsHeaders,
 } from '../services/qbite-event-auth';
-import { FirestoreAdapterAuthError } from '../services/firestore-adapter';
+import { FirestoreAdapterAuthError, FirestoreSchemaValidationError } from '../services/firestore-adapter';
 import type { StorageAdapter } from '../services/storage';
 import type { WorkerEnv } from '../types/env';
 
@@ -116,7 +116,7 @@ export async function handleIngestQBiteEvent(
       );
     }
   } catch (err) {
-    if (err instanceof FirestoreAdapterAuthError) {
+    if (err instanceof FirestoreAdapterAuthError || err instanceof FirestoreSchemaValidationError) {
       return errorResponse(err.message, err.status, err.code, corsHeaders);
     }
     throw err;
@@ -140,7 +140,7 @@ export async function handleIngestQBiteEvent(
       windowSeconds: RATE_LIMIT_WINDOW_SECONDS,
     });
   } catch (err) {
-    if (err instanceof FirestoreAdapterAuthError) {
+    if (err instanceof FirestoreAdapterAuthError || err instanceof FirestoreSchemaValidationError) {
       return errorResponse(err.message, err.status, err.code, corsHeaders);
     }
     throw err;
@@ -196,7 +196,7 @@ export async function handleIngestQBiteEvent(
         id: newId('AUD'),
         incidentId: null,
         eventType: 'QBITE_EVENT_INGESTED',
-        actor: auth.sourceId,
+        actor: auth.sourceId.slice(0, 120),
         description: `Ingested QBite operational event ${result.event.eventType} on ${result.event.service} (${result.event.severity}).`,
         metadata: {
           ingestId: result.event.ingestId,
@@ -250,7 +250,7 @@ export async function handleIngestQBiteEvent(
       { ...corsHeaders, ...buildRateLimitHeaders(callerRate) }
     );
   } catch (err) {
-    if (err instanceof FirestoreAdapterAuthError) {
+    if (err instanceof FirestoreAdapterAuthError || err instanceof FirestoreSchemaValidationError) {
       return errorResponse(err.message, err.status, err.code, {
         ...corsHeaders,
         ...buildRateLimitHeaders(callerRate),

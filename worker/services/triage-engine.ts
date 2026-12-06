@@ -9,6 +9,7 @@ import type {
   RunbookRecord,
   TicketPriority,
 } from '../../src/types/nexus';
+import { GeminiInvestigationError, parseAndFormatGeminiError } from './gemini';
 import { recommendRunbooksForIncident } from './runbook-engine';
 
 export function severityToPriority(severity: IncidentSeverity): TicketPriority {
@@ -94,6 +95,100 @@ export function buildTroubleshootingSteps(params: {
   return Array.from(new Set(steps)).slice(0, 4);
 }
 
+const SHORT_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
+const VALID_TRIAGE_CATEGORIES: IncidentCategory[] = [
+  'APPLICATION',
+  'DATABASE',
+  'NETWORK',
+  'SERVER',
+  'SECURITY',
+  'CLOUD',
+  'STORAGE',
+  'OTHER',
+];
+const VALID_TRIAGE_SEVERITIES: IncidentSeverity[] = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
+const VALID_TRIAGE_ESCALATIONS: EscalationLevel[] = ['L1_MONITOR', 'L2_SRE_ONCALL', 'L3_SERVICE_OWNER'];
+
+function clampTriageString(value: unknown, maxLen: number, fallback = ''): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed.length > 0) {
+      return trimmed.slice(0, maxLen);
+    }
+  }
+  return fallback.trim().slice(0, maxLen);
+}
+
+function clampTroubleshootingSteps(raw: unknown, fallback: string[]): string[] {
+  if (Array.isArray(raw)) {
+    const cleaned = raw
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim().slice(0, 300))
+      .filter(Boolean)
+      .slice(0, 5);
+    if (cleaned.length > 0) return cleaned;
+  }
+  return fallback.map((s) => s.trim().slice(0, 300)).filter(Boolean).slice(0, 5);
+}
+
+function normalizeConfidenceInt(raw: unknown, fallback = 75): number {
+  const numeric =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && raw.trim().length > 0
+        ? Number(raw.trim())
+        : NaN;
+  const safe = Number.isFinite(numeric) ? numeric : fallback;
+  return Math.max(0, Math.min(100, Math.round(safe)));
+}
+
+export function normalizeTriageResult(triage: AITriageResult): AITriageResult {
+  const category = VALID_TRIAGE_CATEGORIES.includes(triage.category) ? triage.category : 'APPLICATION';
+  const severity = VALID_TRIAGE_SEVERITIES.includes(triage.severity) ? triage.severity : 'MEDIUM';
+  const escalationLevel =
+    triage.escalationLevel && VALID_TRIAGE_ESCALATIONS.includes(triage.escalationLevel)
+      ? triage.escalationLevel
+      : undefined;
+  const rawRunbookId = typeof triage.recommendedRunbookId === 'string' ? triage.recommendedRunbookId.trim() : '';
+  const recommendedRunbookId = rawRunbookId && SHORT_ID_REGEX.test(rawRunbookId) ? rawRunbookId : null;
+
+  return {
+    ...triage,
+    id: SHORT_ID_REGEX.test(triage.id) ? triage.id : `TRI-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+    incidentId: SHORT_ID_REGEX.test(triage.incidentId) ? triage.incidentId : triage.incidentId.slice(0, 64),
+    detectedIssue: clampTriageString(triage.detectedIssue, 500, 'Operational anomaly detected'),
+    category,
+    severity,
+    priority: severityToPriority(severity),
+    affectedService: clampTriageString(triage.affectedService, 160, 'order-api'),
+    businessImpact: clampTriageString(triage.businessImpact, 1000, ''),
+    confidenceScore: normalizeConfidenceInt(triage.confidenceScore, 50),
+    evidenceSummary: clampTriageString(triage.evidenceSummary, 2000, ''),
+    recommendedNextAction: clampTriageString(
+      triage.recommendedNextAction,
+      500,
+      'Proceed to Investigation and Runbook verification.'
+    ),
+    recommendedRunbookId,
+    ...(escalationLevel ? { escalationLevel } : {}),
+    ...(triage.escalationReason !== undefined
+      ? { escalationReason: clampTriageString(triage.escalationReason, 1000, '') }
+      : {}),
+    ...(Array.isArray(triage.troubleshootingSteps)
+      ? {
+          troubleshootingSteps: triage.troubleshootingSteps
+            .filter((s): s is string => typeof s === 'string')
+            .map((s) => s.trim().slice(0, 300))
+            .filter(Boolean)
+            .slice(0, 5),
+        }
+      : {}),
+    provider: clampTriageString(triage.provider, 64, 'DEMO_DETERMINISTIC') as AITriageResult['provider'],
+    autoProcessed: Boolean(triage.autoProcessed),
+    createdAt: clampTriageString(triage.createdAt, 64, new Date().toISOString()),
+  };
+}
+
 export function deterministicTriage(params: {
   incident: Incident;
   logs: DiagnosticLogRecord[];
@@ -130,7 +225,9 @@ export function deterministicTriage(params: {
       ? `Transient monitoring false positive on ${incident.affectedService} (subsequent HTTP 200 OK observed)`
       : `${category} anomaly on ${incident.affectedService}: ${incident.title}`;
 
-  const confidenceScore = hasLogs ? Math.min(94, Math.max(68, recommendation.confidenceScore)) : 46;
+  const confidenceScore = hasLogs
+    ? Math.min(94, Math.max(68, normalizeConfidenceInt(recommendation.confidenceScore, 75)))
+    : 46;
 
   const evidenceSummary = hasLogs
     ? `Analyzed ${logs.length} log bundle(s) (${errorTotal} error(s), ${warnTotal} warning(s)) plus incident telemetry for ${incident.affectedService}.`
@@ -158,7 +255,7 @@ export function deterministicTriage(params: {
     selectedRunbook: recommendation.selectedRunbook,
   });
 
-  return {
+  return normalizeTriageResult({
     id: `TRI-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
     incidentId: incident.id,
     detectedIssue,
@@ -177,7 +274,7 @@ export function deterministicTriage(params: {
     provider: 'DEMO_DETERMINISTIC',
     autoProcessed,
     createdAt: new Date().toISOString(),
-  };
+  });
 }
 
 export async function runAITriage(params: {
@@ -189,6 +286,7 @@ export async function runAITriage(params: {
   explicitDemoFallback?: boolean;
   allowAutoFallback?: boolean;
   autoProcessed?: boolean;
+  generateContentFn?: (args: { model: string; contents: string }) => Promise<{ text?: string }>;
 }): Promise<{ triage: AITriageResult; engine: 'Gemini' | 'Demo Analyzer' }> {
   const {
     incident,
@@ -199,10 +297,11 @@ export async function runAITriage(params: {
     explicitDemoFallback = false,
     allowAutoFallback = false,
     autoProcessed = false,
+    generateContentFn,
   } = params;
 
   const trimmedKey = apiKey?.trim() || '';
-  const hasKey = Boolean(trimmedKey && trimmedKey !== 'MY_GEMINI_API_KEY');
+  const hasKey = Boolean(trimmedKey && trimmedKey !== 'MY_GEMINI_API_KEY') || Boolean(generateContentFn);
 
   if (explicitDemoFallback || (!hasKey && allowAutoFallback)) {
     return {
@@ -212,13 +311,13 @@ export async function runAITriage(params: {
   }
 
   if (!hasKey) {
-    throw new Error('GEMINI_API_KEY is not configured on the server. Use Explicit Demo Triage or configure GEMINI_API_KEY.');
+    throw new GeminiInvestigationError(
+      'GEMINI_NOT_CONFIGURED',
+      503,
+      false,
+      'GEMINI_API_KEY is not configured on the server. Use Explicit Demo Triage or configure GEMINI_API_KEY.'
+    );
   }
-
-  const ai = new GoogleGenAI({
-    apiKey: trimmedKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
 
   const allowedRunbookIds = runbooks.map((r) => `${r.id}: ${r.name} (${r.actionType})`).join('\n');
   const logText =
@@ -243,60 +342,158 @@ ${logText}
 Runbook Library (ONLY choose recommendedRunbookId from these IDs):
 ${allowedRunbookIds}`;
 
-  const response = await ai.models.generateContent({
-    model: modelName,
-    contents: prompt,
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          detectedIssue: { type: Type.STRING },
-          category: { type: Type.STRING },
-          severity: { type: Type.STRING },
-          businessImpact: { type: Type.STRING },
-          confidenceScore: { type: Type.NUMBER },
-          evidenceSummary: { type: Type.STRING },
-          recommendedNextAction: { type: Type.STRING },
-          recommendedRunbookId: { type: Type.STRING },
-          escalationLevel: { type: Type.STRING, enum: ['L1_MONITOR', 'L2_SRE_ONCALL', 'L3_SERVICE_OWNER'] },
-          escalationReason: { type: Type.STRING },
-          troubleshootingSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
-        },
-        required: [
-          'detectedIssue',
-          'category',
-          'severity',
-          'businessImpact',
-          'confidenceScore',
-          'evidenceSummary',
-          'recommendedNextAction',
-          'recommendedRunbookId',
-          'escalationLevel',
-          'escalationReason',
-          'troubleshootingSteps',
-        ],
-      },
-    },
-  });
+  const ai = generateContentFn
+    ? null
+    : new GoogleGenAI({
+        apiKey: trimmedKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
 
-  const parsed = JSON.parse(response.text || '{}') as Record<string, unknown>;
-  const validCategories: IncidentCategory[] = ['APPLICATION', 'DATABASE', 'NETWORK', 'SERVER', 'SECURITY', 'CLOUD', 'STORAGE', 'OTHER'];
-  const validSeverities: IncidentSeverity[] = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
-  const validEscalations: EscalationLevel[] = ['L1_MONITOR', 'L2_SRE_ONCALL', 'L3_SERVICE_OWNER'];
-  const cat = validCategories.includes(String(parsed.category).toUpperCase() as IncidentCategory)
-    ? (String(parsed.category).toUpperCase() as IncidentCategory)
+  const candidateModels = Array.from(new Set([modelName, 'gemini-3.1-flash-lite']));
+  let lastError: GeminiInvestigationError | null = null;
+  let parsed: Record<string, unknown> | null = null;
+
+  for (const activeModel of candidateModels) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 25000);
+        try {
+          const responsePromise = generateContentFn
+            ? generateContentFn({ model: activeModel, contents: prompt })
+            : ai!.models.generateContent({
+                model: activeModel,
+                contents: prompt,
+                config: {
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                  responseMimeType: 'application/json',
+                  responseSchema: {
+                    type: Type.OBJECT,
+                    properties: {
+                      detectedIssue: { type: Type.STRING },
+                      category: { type: Type.STRING },
+                      severity: { type: Type.STRING },
+                      businessImpact: { type: Type.STRING },
+                      confidenceScore: { type: Type.NUMBER },
+                      evidenceSummary: { type: Type.STRING },
+                      recommendedNextAction: { type: Type.STRING },
+                      recommendedRunbookId: { type: Type.STRING },
+                      escalationLevel: { type: Type.STRING, enum: ['L1_MONITOR', 'L2_SRE_ONCALL', 'L3_SERVICE_OWNER'] },
+                      escalationReason: { type: Type.STRING },
+                      troubleshootingSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    },
+                    required: [
+                      'detectedIssue',
+                      'category',
+                      'severity',
+                      'businessImpact',
+                      'confidenceScore',
+                      'evidenceSummary',
+                      'recommendedNextAction',
+                      'recommendedRunbookId',
+                      'escalationLevel',
+                      'escalationReason',
+                      'troubleshootingSteps',
+                    ],
+                  },
+                },
+              });
+
+          const response = await Promise.race([
+            responsePromise,
+            new Promise<never>((_, reject) => {
+              controller.signal.addEventListener('abort', () =>
+                reject(
+                  new GeminiInvestigationError(
+                    'GEMINI_TIMEOUT',
+                    504,
+                    true,
+                    `Gemini triage request timed out after 25s (${activeModel}).`
+                  )
+                )
+              );
+            }),
+          ]);
+
+          const rawBody = typeof response?.text === 'string' ? response.text.trim() : '';
+          const fenced = rawBody.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+          const cleanJson = fenced ? fenced[1].trim() : rawBody;
+          if (!cleanJson) {
+            throw new GeminiInvestigationError(
+              'GEMINI_EMPTY_RESPONSE',
+              502,
+              false,
+              `Gemini AI Triage (${activeModel}) returned an empty response body.`
+            );
+          }
+
+          let rawParsed: unknown;
+          try {
+            rawParsed = JSON.parse(cleanJson);
+          } catch {
+            throw new GeminiInvestigationError(
+              'GEMINI_MALFORMED_JSON',
+              502,
+              false,
+              'Gemini AI Triage returned malformed JSON payload.'
+            );
+          }
+
+          if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+            throw new GeminiInvestigationError(
+              'GEMINI_INVALID_RESPONSE',
+              502,
+              false,
+              'Gemini AI Triage returned unexpected JSON payload type (expected object).'
+            );
+          }
+
+          parsed = rawParsed as Record<string, unknown>;
+          break;
+        } finally {
+          clearTimeout(timeoutId);
+        }
+      } catch (err) {
+        const formatted = parseAndFormatGeminiError(err, activeModel);
+        lastError = formatted;
+        if (!formatted.retryable) {
+          throw formatted;
+        }
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 350));
+        }
+      }
+    }
+    if (parsed) break;
+  }
+
+  if (!parsed) {
+    throw (
+      lastError ||
+      new GeminiInvestigationError('GEMINI_UPSTREAM_ERROR', 502, false, 'Gemini AI Triage request failed.')
+    );
+  }
+  const rawCategory = typeof parsed.category === 'string' ? parsed.category.trim().toUpperCase() : '';
+  const cat = VALID_TRIAGE_CATEGORIES.includes(rawCategory as IncidentCategory)
+    ? (rawCategory as IncidentCategory)
     : incident.category;
-  const sev = validSeverities.includes(String(parsed.severity).toUpperCase() as IncidentSeverity)
-    ? (String(parsed.severity).toUpperCase() as IncidentSeverity)
+  const rawSeverity = typeof parsed.severity === 'string' ? parsed.severity.trim().toUpperCase() : '';
+  const sev = VALID_TRIAGE_SEVERITIES.includes(rawSeverity as IncidentSeverity)
+    ? (rawSeverity as IncidentSeverity)
     : incident.severity;
 
-  const candidateRb = String(parsed.recommendedRunbookId || '').trim();
+  const candidateRb = typeof parsed.recommendedRunbookId === 'string' ? parsed.recommendedRunbookId.trim() : '';
   const matchedRunbook = runbooks.find((r) => r.id === candidateRb) || runbooks[0] || null;
-  const matchedRb = matchedRunbook?.id || null;
-  const rawConfidence = Number(parsed.confidenceScore ?? 75);
-  const cappedConfidence = logs.length === 0 ? Math.min(50, Math.max(20, rawConfidence)) : Math.min(98, Math.max(30, Math.round(rawConfidence)));
+  const matchedRb = matchedRunbook?.id && SHORT_ID_REGEX.test(matchedRunbook.id) ? matchedRunbook.id : null;
+
+  const normalizedRawConfidence = normalizeConfidenceInt(
+    parsed.confidenceScore,
+    logs.length === 0 ? 46 : 75
+  );
+  const cappedConfidence =
+    logs.length === 0
+      ? Math.min(50, Math.max(20, normalizedRawConfidence))
+      : Math.min(98, Math.max(30, normalizedRawConfidence));
 
   const fallbackEscalation = inferEscalationDecision({
     severity: sev,
@@ -306,37 +503,46 @@ ${allowedRunbookIds}`;
     confidenceScore: cappedConfidence,
     hasLogs: logs.length > 0,
   });
-  const parsedEsc = String(parsed.escalationLevel || '').toUpperCase() as EscalationLevel;
-  const escalationLevel = validEscalations.includes(parsedEsc) ? parsedEsc : fallbackEscalation.escalationLevel;
-  const escalationReason =
-    typeof parsed.escalationReason === 'string' && parsed.escalationReason.trim()
-      ? parsed.escalationReason.trim()
-      : fallbackEscalation.escalationReason;
-  const troubleshootingSteps =
-    Array.isArray(parsed.troubleshootingSteps) && parsed.troubleshootingSteps.length > 0
-      ? parsed.troubleshootingSteps.map(String).slice(0, 5)
-      : buildTroubleshootingSteps({ incident, category: cat, logs, selectedRunbook: matchedRunbook });
+  const parsedEscRaw = typeof parsed.escalationLevel === 'string' ? parsed.escalationLevel.trim().toUpperCase() : '';
+  const escalationLevel = VALID_TRIAGE_ESCALATIONS.includes(parsedEscRaw as EscalationLevel)
+    ? (parsedEscRaw as EscalationLevel)
+    : fallbackEscalation.escalationLevel;
 
-  const triage: AITriageResult = {
+  const fallbackSteps = buildTroubleshootingSteps({
+    incident,
+    category: cat,
+    logs,
+    selectedRunbook: matchedRunbook,
+  });
+
+  const triage = normalizeTriageResult({
     id: `TRI-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
     incidentId: incident.id,
-    detectedIssue: String(parsed.detectedIssue || incident.title),
+    detectedIssue: clampTriageString(parsed.detectedIssue, 500, incident.title),
     category: cat,
     severity: sev,
     priority: severityToPriority(sev),
-    affectedService: incident.affectedService,
-    businessImpact: String(parsed.businessImpact || inferBusinessImpact(incident)),
+    affectedService: clampTriageString(incident.affectedService, 160, 'order-api'),
+    businessImpact: clampTriageString(parsed.businessImpact, 1000, inferBusinessImpact(incident)),
     confidenceScore: cappedConfidence,
-    evidenceSummary: String(parsed.evidenceSummary || 'Analyzed incident telemetry and attached logs.'),
-    recommendedNextAction: String(parsed.recommendedNextAction || 'Proceed to Investigation and Runbook verification.'),
+    evidenceSummary: clampTriageString(
+      parsed.evidenceSummary,
+      2000,
+      'Analyzed incident telemetry and attached logs.'
+    ),
+    recommendedNextAction: clampTriageString(
+      parsed.recommendedNextAction,
+      500,
+      'Proceed to Investigation and Runbook verification.'
+    ),
     recommendedRunbookId: matchedRb,
     escalationLevel,
-    escalationReason,
-    troubleshootingSteps,
+    escalationReason: clampTriageString(parsed.escalationReason, 1000, fallbackEscalation.escalationReason),
+    troubleshootingSteps: clampTroubleshootingSteps(parsed.troubleshootingSteps, fallbackSteps),
     provider: 'GEMINI',
     autoProcessed,
     createdAt: new Date().toISOString(),
-  };
+  });
 
   return { triage, engine: 'Gemini' };
 }

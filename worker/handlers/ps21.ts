@@ -31,6 +31,7 @@ import {
   defaultAssignedTeam,
   ticketIdForIncident,
 } from '../services/ticket-engine';
+import { GeminiInvestigationError } from '../services/gemini';
 import { runAITriage, severityToPriority } from '../services/triage-engine';
 import type { WorkerEnv } from '../types/env';
 
@@ -39,6 +40,8 @@ const DEFAULT_OPERATOR = 'Alex Rivera (Demo SRE Lead)';
 function newId(prefix: string): string {
   return `${prefix}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 }
+
+const RUNBOOK_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 
 async function appendAudit(
   storage: StorageAdapter,
@@ -50,10 +53,10 @@ async function appendAudit(
 ): Promise<void> {
   await storage.addAuditLog({
     id: newId('AUD'),
-    incidentId,
-    eventType,
-    actor,
-    description,
+    incidentId: incidentId ? cleanString(incidentId, 64) || null : null,
+    eventType: (cleanString(eventType, 80) || 'INCIDENT_UPDATED') as AuditEventType,
+    actor: cleanString(actor, 120) || DEFAULT_OPERATOR,
+    description: cleanString(description, 2000),
     metadata,
     createdAt: new Date().toISOString(),
   });
@@ -81,20 +84,38 @@ export async function ensureTicketSynced(
   const now = new Date().toISOString();
   const nextStatus = opts.nextStatus ?? base.status;
   const activity = buildActivity({
-    actor: opts.actor,
-    action: opts.action,
+    actor: cleanString(opts.actor, 120) || DEFAULT_OPERATOR,
+    action: cleanString(opts.action, 80) || 'TICKET_UPDATED',
     fromStatus: existing ? base.status : null,
     toStatus: nextStatus,
-    note: opts.note,
+    note: cleanString(opts.note, 2000),
     timestamp: now,
   });
 
-  const updated: ITTicket = {
+  const merged: ITTicket = {
     ...base,
     ...opts.patch,
     status: nextStatus,
     updatedAt: now,
     activityHistory: [...base.activityHistory, activity],
+  };
+
+  const updated: ITTicket = {
+    ...merged,
+    title: cleanString(merged.title, 240) || `Ticket ${merged.id}`,
+    description: cleanString(merged.description, 4000),
+    assignedTeam: cleanString(merged.assignedTeam, 120) || 'SRE Operations',
+    assignedOperator: cleanString(merged.assignedOperator, 120) || DEFAULT_OPERATOR,
+    affectedService: cleanString(merged.affectedService, 160) || 'order-api',
+    aiDiagnosis: merged.aiDiagnosis ? cleanString(merged.aiDiagnosis, 2000) || null : null,
+    selectedRunbookId: merged.selectedRunbookId ? cleanString(merged.selectedRunbookId, 64) || null : null,
+    selectedRunbookName: merged.selectedRunbookName ? cleanString(merged.selectedRunbookName, 180) || null : null,
+    approvalStatus: (cleanString(merged.approvalStatus, 64) || 'NOT_REQUESTED') as ITTicket['approvalStatus'],
+    executionStatus: (cleanString(merged.executionStatus, 64) || 'NOT_STARTED') as ITTicket['executionStatus'],
+    verificationResult: merged.verificationResult
+      ? (cleanString(merged.verificationResult, 1000) as ITTicket['verificationResult']) || null
+      : null,
+    resolutionNotes: merged.resolutionNotes ? cleanString(merged.resolutionNotes, 2000) || null : null,
   };
 
   await storage.upsertTicket(updated);
@@ -115,7 +136,31 @@ export async function handleSaveRunbook(
   if (!body) return errorResponse('Invalid JSON request body.', 400);
 
   const actor = cleanString(body.actor, 100) || DEFAULT_OPERATOR;
-  const rawId = existingId ? cleanString(existingId, 64) : cleanString(body.id, 64);
+
+  let rawId = '';
+  if (existingId !== undefined) {
+    rawId = existingId.trim();
+    if (!RUNBOOK_ID_REGEX.test(rawId)) {
+      return errorResponse(
+        'Invalid runbook ID. Must be 1-64 characters matching ^[a-zA-Z0-9_-]{1,64}$.',
+        400,
+        'INVALID_RUNBOOK_ID'
+      );
+    }
+  } else if (body.id !== undefined && body.id !== null) {
+    if (typeof body.id !== 'string') {
+      return errorResponse('Runbook ID must be a string.', 400, 'INVALID_RUNBOOK_ID');
+    }
+    rawId = body.id.trim();
+    if (rawId.length > 0 && !RUNBOOK_ID_REGEX.test(rawId)) {
+      return errorResponse(
+        'Invalid runbook ID. Must be 1-64 characters matching ^[a-zA-Z0-9_-]{1,64}$.',
+        400,
+        'INVALID_RUNBOOK_ID'
+      );
+    }
+  }
+
   const existing = rawId ? await storage.getRunbook(rawId) : null;
 
   let id = rawId;
@@ -204,8 +249,14 @@ export async function handleDeleteRunbook(
   id: string,
   request: Request
 ): Promise<Response> {
-  const cleanId = cleanString(id, 64);
-  if (!cleanId) return errorResponse('Runbook ID is required.', 400, 'BAD_REQUEST');
+  const cleanId = id.trim();
+  if (!RUNBOOK_ID_REGEX.test(cleanId)) {
+    return errorResponse(
+      'Invalid runbook ID. Must be 1-64 characters matching ^[a-zA-Z0-9_-]{1,64}$.',
+      400,
+      'INVALID_RUNBOOK_ID'
+    );
+  }
 
   const existing = await storage.getRunbook(cleanId);
   if (!existing) return errorResponse(`Runbook ${cleanId} not found.`, 404, 'NOT_FOUND');
@@ -360,6 +411,9 @@ export async function handleRunTriage(
 
     return jsonResponse({ triage, ticket, engine });
   } catch (err) {
+    if (err instanceof GeminiInvestigationError) {
+      return errorResponse(err.message, err.statusCode, err.code);
+    }
     return errorResponse(err instanceof Error ? err.message : 'AI Triage execution failed.', 502, 'TRIAGE_FAILED');
   }
 }
@@ -383,20 +437,32 @@ export async function handleAutoProcessTriage(
     (inc) => inc.status === 'OPEN' && !triagedIds.has(inc.id)
   );
 
+  const isLiveFirestore = storage.mode === 'FIRESTORE';
   const processed: { incidentId: string; triageId: string; ticketId: string }[] = [];
 
   for (const inc of candidates) {
     const logs = await storage.listLogs(inc.id);
-    const { triage } = await runAITriage({
-      incident: inc,
-      logs,
-      runbooks,
-      apiKey: env.GEMINI_API_KEY,
-      modelName: env.GEMINI_MODEL || 'gemini-4-hydrogen',
-      explicitDemoFallback: true,
-      allowAutoFallback: true,
-      autoProcessed: true,
-    });
+    let triageResult: Awaited<ReturnType<typeof runAITriage>>;
+    try {
+      triageResult = await runAITriage({
+        incident: inc,
+        logs,
+        runbooks,
+        apiKey: env.GEMINI_API_KEY,
+        modelName: env.GEMINI_MODEL || 'gemini-4-hydrogen',
+        explicitDemoFallback: !isLiveFirestore,
+        allowAutoFallback: !isLiveFirestore,
+        autoProcessed: true,
+      });
+    } catch (err) {
+      if (err instanceof GeminiInvestigationError) {
+        return errorResponse(err.message, err.statusCode, err.code);
+      }
+      const msg = err instanceof Error ? err.message : 'AI auto-triage execution failed.';
+      const status = msg.includes('GEMINI_API_KEY') ? 503 : 502;
+      return errorResponse(msg, status, status === 503 ? 'GEMINI_NOT_CONFIGURED' : 'TRIAGE_FAILED');
+    }
+    const { triage } = triageResult;
     await storage.addTriageResult(triage);
     await storage.updateIncident(inc.id, { acknowledgedAt: inc.acknowledgedAt || new Date().toISOString() });
     const matchedRb = triage.recommendedRunbookId
@@ -517,19 +583,30 @@ export async function handleImportSyntheticAlert(
     { ticketId: ticket.id }
   );
 
+  const isLiveFirestore = storage.mode === 'FIRESTORE';
   let triage: AITriageResult | null = null;
   if (autoTriage) {
     const runbooks = await storage.listRunbooks();
-    const res = await runAITriage({
-      incident,
-      logs: [log],
-      runbooks,
-      apiKey: env.GEMINI_API_KEY,
-      modelName: env.GEMINI_MODEL || 'gemini-4-hydrogen',
-      explicitDemoFallback: true,
-      allowAutoFallback: true,
-      autoProcessed: true,
-    });
+    let res: Awaited<ReturnType<typeof runAITriage>>;
+    try {
+      res = await runAITriage({
+        incident,
+        logs: [log],
+        runbooks,
+        apiKey: env.GEMINI_API_KEY,
+        modelName: env.GEMINI_MODEL || 'gemini-4-hydrogen',
+        explicitDemoFallback: !isLiveFirestore,
+        allowAutoFallback: !isLiveFirestore,
+        autoProcessed: true,
+      });
+    } catch (err) {
+      if (err instanceof GeminiInvestigationError) {
+        return errorResponse(err.message, err.statusCode, err.code);
+      }
+      const msg = err instanceof Error ? err.message : 'AI Triage execution failed for imported alert.';
+      const status = msg.includes('GEMINI_API_KEY') ? 503 : 502;
+      return errorResponse(msg, status, status === 503 ? 'GEMINI_NOT_CONFIGURED' : 'TRIAGE_FAILED');
+    }
     const computedTriage = res.triage;
     triage = computedTriage;
     await storage.addTriageResult(computedTriage);
@@ -640,12 +717,13 @@ export async function handleCreateTicket(storage: StorageAdapter, request: Reque
   await storage.createIncident(incident);
 
   if (typeof body.diagnosticLogs === 'string' && body.diagnosticLogs.trim().length > 0) {
-    const analyzed = analyzeDiagnosticLogs(body.diagnosticLogs);
+    const rawDiagnosticLogs = body.diagnosticLogs.slice(0, 120_000);
+    const analyzed = analyzeDiagnosticLogs(rawDiagnosticLogs);
     await storage.addLog({
       id: newId('LOG'),
       incidentId,
       sourceName: 'ticket-intake.log',
-      rawContent: body.diagnosticLogs,
+      rawContent: rawDiagnosticLogs,
       parsedEntries: analyzed.parsedEntries,
       analysisSummary: analyzed.analysisSummary,
       entryCount: analyzed.parsedEntries.length,

@@ -56,7 +56,7 @@ import {
   handleOptionsQBiteEvents,
 } from './handlers/qbite-events';
 import { cleanString, errorResponse, jsonResponse, parseJsonBody } from './middleware/validation';
-import { FirestoreAdapterAuthError } from './services/firestore-adapter';
+import { FirestoreAdapterAuthError, FirestoreSchemaValidationError } from './services/firestore-adapter';
 import type { StorageAdapter } from './services/storage';
 import type { WorkerEnv } from './types/env';
 
@@ -291,7 +291,7 @@ export async function handleApiRequest(
 
     return errorResponse(`Route ${method} ${path} not found.`, 404, 'NOT_FOUND');
   } catch (err) {
-    if (err instanceof FirestoreAdapterAuthError) {
+    if (err instanceof FirestoreAdapterAuthError || err instanceof FirestoreSchemaValidationError) {
       return errorResponse(err.message, err.status, err.code);
     }
     console.error('[NEXUS API Error]', err instanceof Error ? err.message : 'Unknown error');

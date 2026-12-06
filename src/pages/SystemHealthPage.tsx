@@ -42,6 +42,18 @@ export function SystemHealthPage({ health, loading, onRefresh }: SystemHealthPag
 
       {health && (
         <>
+          {health.database.status === 'NOT_CONFIGURED' &&
+            health.database.detail.includes('Authentication required') && (
+              <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-4 py-3 text-xs text-cyan-100">
+                <span className="font-semibold block">Starter-Tier Firebase ID Token Authentication Ready</span>
+                <span className="text-cyan-200/85">
+                  Unauthenticated server probes do not use a privileged service account on AI Studio Starter Tier. Sign in
+                  with your authorized Google operator account in LIVE MODE or run Settings → Read-Only Diagnostic to
+                  verify live Cloud Firestore connectivity.
+                </span>
+              </div>
+            )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {[
               {

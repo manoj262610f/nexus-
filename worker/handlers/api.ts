@@ -85,10 +85,10 @@ async function appendAudit(
 ): Promise<AuditLogRecord> {
   const entry: AuditLogRecord = {
     id: newId('AUD'),
-    incidentId,
-    eventType,
-    actor,
-    description,
+    incidentId: incidentId ? cleanString(incidentId, 64) || null : null,
+    eventType: (cleanString(eventType, 80) || 'INCIDENT_UPDATED') as AuditEventType,
+    actor: cleanString(actor, 120) || DEFAULT_DEMO_OPERATOR,
+    description: cleanString(description, 2000),
     metadata,
     createdAt: new Date().toISOString(),
   };
@@ -1194,11 +1194,12 @@ export async function handleInvestigate(
         evidenceSufficiency: result.record.report.evidenceSufficiency,
       }
     );
+    const clampedRootCause = cleanString(result.record.report.primaryRootCause, 2000);
     await appendAudit(
       storage,
       'ROOT_CAUSE_GENERATED',
       result.record.provider === 'GEMINI' ? 'NEXUS AI (Gemini)' : 'NEXUS AI (Demo Analyzer)',
-      `Root cause assessment: ${result.record.report.primaryRootCause}`,
+      cleanString(`Root cause assessment: ${clampedRootCause}`, 2000),
       normalizedId,
       {
         investigationId: result.record.id,
@@ -1214,9 +1215,9 @@ export async function handleInvestigate(
         updatedIncident.status === 'RESOLVED' || updatedIncident.status === 'CLOSED'
           ? 'RESOLVED'
           : 'INVESTIGATING',
-      note: `Root cause identified: ${result.record.report.primaryRootCause}`,
+      note: cleanString(`Root cause identified: ${clampedRootCause}`, 2000),
       patch: {
-        aiDiagnosis: result.record.report.primaryRootCause,
+        aiDiagnosis: clampedRootCause,
       },
     });
 
@@ -1242,7 +1243,7 @@ export async function handleInvestigate(
       id: newId('SYS'),
       component: 'Gemini Investigation Engine',
       severity: 'ERROR',
-      message: `Investigation failed for ${normalizedId} (${formatted.code}): ${formatted.message}`,
+      message: cleanString(`Investigation failed for ${normalizedId} (${formatted.code}): ${formatted.message}`, 2000),
       details: { incidentId: normalizedId, code: formatted.code, statusCode: formatted.statusCode },
       createdAt: new Date().toISOString(),
     });
@@ -1250,7 +1251,7 @@ export async function handleInvestigate(
       storage,
       'INVESTIGATION_FAILED',
       actor,
-      `Gemini investigation failed for ${normalizedId}: ${formatted.message}`,
+      cleanString(`Gemini investigation failed for ${normalizedId}: ${formatted.message}`, 2000),
       normalizedId,
       { code: formatted.code, statusCode: formatted.statusCode }
     );
@@ -1721,7 +1722,7 @@ export async function handleCreateRecoveryPlan(storage: StorageAdapter, id: stri
     note: `Queued ${runbook ? `${runbook.id} (${runbook.name})` : plan.actionName} awaiting operator approval ${approval.id}.`,
     patch: {
       selectedRunbookId: runbook?.id ?? plan.runbookId ?? null,
-      selectedRunbookName: runbook?.name ?? plan.runbookName ?? plan.actionName,
+      selectedRunbookName: cleanString(runbook?.name ?? plan.runbookName ?? plan.actionName, 180) || null,
       approvalStatus: 'PENDING',
       executionStatus: 'NOT_STARTED',
     },
@@ -1980,7 +1981,8 @@ export async function handleExecuteRecovery(storage: StorageAdapter, id: string,
       : `Verification FAILED (${execution.verification.summary}). Ticket kept open in FAILED state — never falsely marked RESOLVED.`,
     patch: {
       selectedRunbookId: plan!.runbookId ?? existingTicket?.selectedRunbookId ?? null,
-      selectedRunbookName: plan!.runbookName ?? existingTicket?.selectedRunbookName ?? plan!.actionName,
+      selectedRunbookName:
+        cleanString(plan!.runbookName ?? existingTicket?.selectedRunbookName ?? plan!.actionName, 180) || null,
       approvalStatus: approval!.status,
       executionStatus: execution.status,
       verificationResult: execution.verification.outcome || (verifiedPass ? 'VERIFIED' : 'FAILED'),

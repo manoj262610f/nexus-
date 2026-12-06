@@ -200,7 +200,7 @@ export function MissionModeView({
       setOrderFlowSteps(res.simulatedOrderFlow ?? []);
       setScenarioId(res.incident.id);
       setStepIndex(3);
-      await nexusApi.runTriage(res.incident.id, operatorName, true);
+      await nexusApi.runTriage(res.incident.id, operatorName, isDemoMode);
       await Promise.all([loadBundle(), onRefreshShell()]);
       onToast(
         'success',

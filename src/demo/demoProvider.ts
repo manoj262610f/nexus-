@@ -22,6 +22,7 @@ import type {
   InvestigateIncidentData,
   LiveDemoTriggerResult,
   QBiteIntegrationMode,
+  QBiteOperationalEventRecord,
   RecoveryActionType,
   RecoveryPlan,
   RunbookRecommendation,
@@ -1912,6 +1913,11 @@ export const demoProvider = {
       count: filtered.length,
     };
   },
+
+  listQBiteEvents: async (_limit = 25): Promise<{ events: QBiteOperationalEventRecord[]; total: number }> => ({
+    events: [],
+    total: 0,
+  }),
 
   // Demo-specific helpers
   getTimeSeries: () => demoStore.getState().timeSeries,

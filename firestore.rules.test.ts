@@ -1075,3 +1075,39 @@ test('Reconciled security guarantees: watchlist cross-workspace isolation, admin
   assert.notEqual(firebaseJson.firestore[0].database, 'ai-studio-6a32d158-9da5-4a95-8048-53f9ee9259ff');
 });
 
+test('Pre-Live Admin, Realtime Listeners, Executions Simulated Gate, and QBite Event Immutability Contract', () => {
+  const rulesText = fs.readFileSync(RULES_PATH, 'utf8');
+
+  // 1. All 6 realtime targets allow verified bootstrap admin read/list and deny unverified / non-admin / delegated list
+  const realtimeCollections = [
+    'nexus_incidents',
+    'nexus_tickets',
+    'nexus_audit_logs',
+    'nexus_approvals',
+    'nexus_runbooks',
+  ];
+  for (const col of realtimeCollections) {
+    const matchRegex = new RegExp(
+      `match \\/${col}\\/\\{[a-zA-Z]+\\}[\\s\\S]*?allow get:\\s*if isShortId\\([a-zA-Z]+, 64\\) && isAdmin\\(\\);[\\s\\S]*?allow list:\\s*if isBootstrappedAdmin\\(\\);`
+    );
+    assert.match(rulesText, matchRegex, `Unexpected realtime get/list rule on ${col}`);
+  }
+  assert.match(
+    rulesText,
+    /match \/nexus_state\/\{stateId\}[\s\S]*?allow get:\s*if stateId == 'default' && isAdmin\(\);[\s\S]*?allow list:\s*if isBootstrappedAdmin\(\);/
+  );
+
+  // 2. Non-bootstrap email manojreddy8283@gmail.com is NOT privileged anywhere in firestore.rules, server.ts, or wrangler.jsonc
+  assert.ok(!rulesText.includes('manojreddy8283@gmail.com'));
+  const serverTs = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  const wranglerJsonc = fs.readFileSync(path.resolve(process.cwd(), 'wrangler.jsonc'), 'utf8');
+  assert.ok(!serverTs.includes('manojreddy8283@gmail.com'));
+  assert.ok(!wranglerJsonc.includes('manojreddy8283@gmail.com'));
+
+  // 3. nexus_executions enforces data.simulated == true; nexus_qbite_events enforces data.simulated == false & allow update: if false
+  assert.match(rulesText, /function isValidNexusExecution\(data\)[\s\S]*?data\.simulated == true/);
+  assert.match(rulesText, /function isValidNexusQBiteEvent\(data\)[\s\S]*?data\.simulated == false/);
+  assert.match(rulesText, /match \/nexus_qbite_events\/\{eventKey\}[\s\S]*?allow update:\s*if false;/);
+});
+
+

@@ -25,6 +25,7 @@ import type {
   InvestigationReport,
   LiveDemoTriggerResult,
   QBiteIntegrationMode,
+  QBiteOperationalEventRecord,
   RecoveryActionType,
   RecoveryPlan,
   RiskLevel,
@@ -48,7 +49,19 @@ import { ApiError } from './apiError';
 
 export { ApiError };
 
+const RAW_NEXUS_API_BASE = (
+  (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env?.VITE_NEXUS_API_BASE_URL || ''
+)
+  .trim()
+  .replace(/\/+$/, '');
+
+export function resolveNexusApiUrl(path: string): string {
+  if (!RAW_NEXUS_API_BASE || /^https?:\/\//i.test(path)) return path;
+  return `${RAW_NEXUS_API_BASE}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const targetUrl = resolveNexusApiUrl(url);
   if (getOperatingMode() === 'DEMO') {
     throw new ApiError(
       `External network/Firestore request (${url}) blocked while DEMO MODE is active.`,
@@ -75,7 +88,7 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
 
   let res: Response;
   try {
-    res = await fetch(url, {
+    res = await fetch(targetUrl, {
       ...options,
       headers: mergedHeaders,
     });
@@ -115,6 +128,7 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 async function requestText(url: string): Promise<string> {
+  const targetUrl = resolveNexusApiUrl(url);
   if (getOperatingMode() === 'DEMO') {
     throw new ApiError(
       `External network/Firestore request (${url}) blocked while DEMO MODE is active.`,
@@ -131,7 +145,7 @@ async function requestText(url: string): Promise<string> {
       // Proceed without token if unavailable
     }
   }
-  const res = await fetch(url, { headers });
+  const res = await fetch(targetUrl, { headers });
   const text = await res.text();
   if (!res.ok) {
     throw new ApiError(`Request failed (${res.status})`, res.status || 502, 'API_ERROR');
@@ -379,6 +393,11 @@ export const liveNexusApi = {
     }),
 
   getIntegrationStatus: () => requestJson<{ integration: IntegrationStatusReport }>('/api/v1/integration/status'),
+
+  listQBiteEvents: (limit = 25) =>
+    requestJson<{ events: QBiteOperationalEventRecord[]; total: number }>(
+      `/api/v1/qbite/events?limit=${encodeURIComponent(String(limit))}`
+    ),
 
   setIntegrationMode: (mode: QBiteIntegrationMode, actor: string) =>
     requestJson<{
@@ -971,6 +990,7 @@ export const nexusApi: LiveApiType = {
   resetQBiteScenario: dispatchMode('resetQBiteScenario'),
   resetAllQBite: dispatchMode('resetAllQBite'),
   getIntegrationStatus: dispatchMode('getIntegrationStatus'),
+  listQBiteEvents: dispatchMode('listQBiteEvents'),
   setIntegrationMode: dispatchMode('setIntegrationMode'),
   testIntegration: dispatchMode('testIntegration'),
   getDashboardSummary: dispatchMode('getDashboardSummary'),

@@ -21,6 +21,7 @@ export interface WorkerEnv {
   QBITE_ALLOWED_ORIGINS?: string;
   NEXUS_OPS_TOKEN?: string;
   NEXUS_ADMIN_EMAILS?: string;
+  NEXUS_ALLOWED_ORIGINS?: string;
   QBITE_RATE_LIMIT_IP_MAX?: string;
   QBITE_RATE_LIMIT_USER_MAX?: string;
 }

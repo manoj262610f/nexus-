@@ -766,5 +766,71 @@ test('Stage 3B: QBite Operational Event Ingestion (/api/v1/qbite/events)', async
       opsEnv
     );
     assert.equal(hmacGet.status, 200);
+
+    // AI Studio preview origin allowed for NEXUS dashboard CORS on /api/v1/qbite/events while malicious origins stay blocked
+    const previewOrigin = 'https://ais-dev-5vs3ykmsoq7ezvriccbr4r-316718521676.asia-southeast1.run.app';
+    const previewPreflight = await callEventsApi(
+      storage,
+      {
+        method: 'OPTIONS',
+        path: '/api/v1/qbite/events',
+        headers: { Origin: previewOrigin },
+      },
+      { ...opsEnv, ENVIRONMENT: 'production' }
+    );
+    assert.equal(previewPreflight.status, 204);
+    assert.equal(previewPreflight.headers.get('Access-Control-Allow-Origin'), previewOrigin);
+
+    const previewGet = await callEventsApi(
+      storage,
+      {
+        method: 'GET',
+        path: '/api/v1/qbite/events',
+        headers: {
+          Origin: previewOrigin,
+          Authorization: `Bearer ${opsEnv.NEXUS_OPS_TOKEN}`,
+        },
+      },
+      { ...opsEnv, ENVIRONMENT: 'production' }
+    );
+    assert.equal(previewGet.status, 200);
+    assert.equal(previewGet.headers.get('Access-Control-Allow-Origin'), previewOrigin);
+
+    // Verify all 8 operational event types validate cleanly via HMAC ingest
+    const allEightTypes = [
+      'ORDER_WRITE_FAILURE',
+      'ORDER_STATUS_STALL',
+      'KITCHEN_QUEUE_LAG',
+      'MENU_SYNC_MISMATCH',
+      'NOTIFICATION_DELIVERY_FAILURE',
+      'CANTEEN_SETTINGS_CHANGED',
+      'CLIENT_RUNTIME_ERROR',
+      'SERVICE_LATENCY_SPIKE',
+    ];
+    for (let i = 0; i < allEightTypes.length; i += 1) {
+      const eventType = allEightTypes[i];
+      const payload = JSON.stringify(
+        makeEventPayload({
+          eventId: `evt-all-8-${i + 1}-${eventType.toLowerCase()}`,
+          eventType,
+        })
+      );
+      const sig = await computeQBiteHmacSignature(opsEnv.QBITE_EVENT_INGEST_SECRET!, ts, payload);
+      const res = await callEventsApi(
+        storage,
+        {
+          method: 'POST',
+          path: '/api/v1/qbite/events',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-QBite-Signature': sig,
+            'X-QBite-Timestamp': ts,
+          },
+          body: payload,
+        },
+        opsEnv
+      );
+      assert.equal(res.status, 201, `Expected 201 for eventType=${eventType}`);
+    }
   });
 });

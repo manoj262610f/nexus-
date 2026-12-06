@@ -947,5 +947,243 @@ test('Cloud Firestore-Only Persistence & Security Suite', async (t) => {
       clearNexusFirestoreTokenCacheForTests();
     }
   });
+
+  await t.test('8. Application-side schema enforcement protects service-account bypass paths and enforces QBite isolation', async () => {
+    clearQBiteEventJwksCacheForTests();
+    clearNexusFirestoreTokenCacheForTests();
+    const { privateKey, publicJwk, privateKeyPem } = await generateRsaPairWithPkcs8Pem('kid-fs-boundary');
+    const adminJwt = await signFirebaseJwt(privateKey, 'kid-fs-boundary', makeFirebaseClaims());
+    const mock = new InMemoryFirestoreRestMock(adminJwt, 'sa-oauth-token', publicJwk);
+    const restore = mock.install();
+
+    try {
+      const { FirestoreSchemaValidationError, validateNexusDocumentForWrite } = await import(
+        '../worker/services/firestore-adapter'
+      );
+      const { QBiteFirestoreClient } = await import('../worker/services/qbite-firestore');
+
+      const serviceStorage = new FirestoreStorageAdapter(
+        {
+          projectId: NEXUS_PROJECT_ID,
+          databaseId: NEXUS_DATABASE_ID,
+          clientEmail: 'nexus-worker@hypnic-factor-nlcf1.iam.gserviceaccount.com',
+          privateKey: privateKeyPem,
+        },
+        { NEXUS_FIREBASE_PROJECT_ID: NEXUS_PROJECT_ID, NEXUS_FIREBASE_DATABASE_ID: NEXUS_DATABASE_ID },
+        { allowServiceAccountFallback: true, preferServiceAccountOnly: true }
+      );
+
+      // 1. Execution records MUST fail closed when simulated !== true (no silent coercion)
+      await assert.rejects(
+        () =>
+          serviceStorage.addExecution({
+            id: 'EXE-BAD-01',
+            incidentId: 'INC-QB001',
+            recoveryPlanId: 'PLAN-1',
+            approvalId: 'APR-1',
+            actionType: 'SIMULATED_CONNECTION_RETRY',
+            runbookId: 'RB-001',
+            simulated: false as unknown as true,
+            status: 'SUCCESS',
+            cancelled: false,
+            rolledBack: false,
+            startedAt: new Date().toISOString(),
+            completedAt: new Date().toISOString(),
+            stepResults: [],
+            executionLogs: [],
+            verification: {
+              beforeState: 'DOWN',
+              recoveryAction: 'TEST',
+              afterState: 'UP',
+              beforeHttpCode: 503,
+              afterHttpCode: 200,
+              beforeResponseTimeMs: 1000,
+              afterResponseTimeMs: 40,
+              beforeErrorRate: 50,
+              afterErrorRate: 0,
+              passed: true,
+              summary: 'OK',
+              verifiedAt: new Date().toISOString(),
+            },
+          }),
+        (err: unknown) => err instanceof FirestoreSchemaValidationError
+      );
+
+      // 2. QBite ingested events MUST have simulated === false
+      await assert.rejects(
+        () =>
+          serviceStorage.recordQBiteEvent({
+            ingestId: 'QBEVT-BAD',
+            eventId: 'evt-bad-01',
+            sourceId: 'hmac:qbite-relay',
+            authMethod: 'HMAC_SHA256',
+            eventType: 'ORDER_WRITE_FAILURE',
+            service: 'order-api',
+            severity: 'HIGH',
+            occurredAt: new Date().toISOString(),
+            receivedAt: new Date().toISOString(),
+            summary: 'Test failure summary',
+            metrics: {},
+            simulated: true as unknown as false,
+          }),
+        (err: unknown) => err instanceof FirestoreSchemaValidationError
+      );
+
+      // 3. Privileged audit & system event writers reject oversized/malformed documents BEFORE Firestore :commit
+      await assert.rejects(
+        () =>
+          serviceStorage.addAuditLog({
+            id: 'AUD-BAD-01',
+            incidentId: null,
+            eventType: 'QBITE_EVENT_INGESTED',
+            actor: 'A'.repeat(121),
+            description: 'Valid description',
+            metadata: {},
+            createdAt: new Date().toISOString(),
+          }),
+        (err: unknown) => err instanceof FirestoreSchemaValidationError
+      );
+
+      await assert.rejects(
+        () =>
+          serviceStorage.addSystemEvent({
+            id: 'SYS-BAD-01',
+            component: 'QBite Event Ingest',
+            severity: 'ERROR',
+            message: 'M'.repeat(2001),
+            details: {},
+            createdAt: new Date().toISOString(),
+          }),
+        (err: unknown) => err instanceof FirestoreSchemaValidationError
+      );
+
+      // 4. Unauthorized collection writes are blocked at the adapter boundary
+      assert.throws(
+        () => validateNexusDocumentForWrite('foods', 'doc-1', { id: 'doc-1' }),
+        (err: unknown) => err instanceof FirestoreSchemaValidationError
+      );
+
+      // Zero REST calls should have been dispatched for any rejected schema violation above
+      assert.equal(mock.seenUrls.length, 0);
+
+      // 5. QBiteFirestoreClient exposes strictly read-only methods (zero write/commit/delete methods)
+      const qbiteClientProtoMethods = Object.getOwnPropertyNames(QBiteFirestoreClient.prototype).filter(
+        (m) => m !== 'constructor'
+      );
+      for (const methodName of qbiteClientProtoMethods) {
+        assert.doesNotMatch(methodName, /^(create|update|upsert|delete|write|commit|add|save|set)/i);
+      }
+      const qbiteSrc = await fs.readFile(path.resolve(process.cwd(), 'worker/services/qbite-firestore.ts'), 'utf8');
+      assert.doesNotMatch(qbiteSrc, /:commit\b/);
+      assert.doesNotMatch(qbiteSrc, /method:\s*['"](?:PUT|PATCH|DELETE)['"]/);
+    } finally {
+      restore();
+      clearQBiteEventJwksCacheForTests();
+      clearNexusFirestoreTokenCacheForTests();
+    }
+  });
+
+  await t.test('9. LIVE Firestore enforces real Gemini triage (no silent fallback), Worker CORS allowlist, and explicit 503 on missing ingest service account', async () => {
+    clearQBiteEventJwksCacheForTests();
+    clearNexusFirestoreTokenCacheForTests();
+    const { privateKey, publicJwk } = await generateRsaPairWithPkcs8Pem('kid-fs-live-wire');
+    const adminJwt = await signFirebaseJwt(privateKey, 'kid-fs-live-wire', makeFirebaseClaims());
+    const mock = new InMemoryFirestoreRestMock(adminJwt, 'unused-sa-token', publicJwk);
+
+    const openIncidentKey = `projects/${NEXUS_PROJECT_ID}/databases/${NEXUS_DATABASE_ID}/documents/nexus_incidents/INC-LIVE-TRI-01`;
+    mock.docs.set(openIncidentKey, {
+      name: openIncidentKey,
+      fields: {
+        id: { stringValue: 'INC-LIVE-TRI-01' },
+        title: { stringValue: 'Live Firestore incident awaiting Gemini' },
+        description: { stringValue: 'Verify LIVE mode fails loudly without GEMINI_API_KEY.' },
+        category: { stringValue: 'APPLICATION' },
+        severity: { stringValue: 'HIGH' },
+        status: { stringValue: 'OPEN' },
+        affectedApplication: { stringValue: 'QBite – SVCE Smart Cafe' },
+        affectedService: { stringValue: 'order-api' },
+        environment: { stringValue: 'production' },
+        source: { stringValue: 'Manual Report' },
+        reporter: { stringValue: 'manojreddy8022@gmail.com' },
+        isDemo: { booleanValue: false },
+        createdAt: { stringValue: '2026-12-06T00:00:00.000Z' },
+        updatedAt: { stringValue: '2026-12-06T00:00:00.000Z' },
+      },
+      createTime: '2026-12-06T00:00:00.000Z',
+      updateTime: '2026-12-06T00:00:00.000Z',
+    });
+
+    const restore = mock.install();
+    const env: WorkerEnv = {
+      ENVIRONMENT: 'production',
+      STORAGE_MODE: 'firestore',
+      NEXUS_FIREBASE_PROJECT_ID: NEXUS_PROJECT_ID,
+      NEXUS_FIREBASE_DATABASE_ID: NEXUS_DATABASE_ID,
+      NEXUS_ADMIN_EMAILS: 'manojreddy8022@gmail.com',
+    };
+
+    try {
+      // 1. LIVE auto-triage must NOT silently write DEMO_DETERMINISTIC when GEMINI_API_KEY is missing
+      const autoTriRes = await workerEntry.fetch(
+        new Request('https://nexus.manojreddy8022.workers.dev/api/v1/triage/auto-process', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminJwt}` },
+          body: JSON.stringify({ actor: 'manojreddy8022@gmail.com' }),
+        }),
+        env
+      );
+      assert.equal(autoTriRes.status, 503);
+      const autoTriJson = (await autoTriRes.json()) as { error?: { code?: string } };
+      assert.equal(autoTriJson.error?.code, 'GEMINI_NOT_CONFIGURED');
+
+      // 2. Allowlisted AI Studio preview origin receives proper CORS preflight & response headers
+      const previewOrigin = 'https://ais-dev-5vs3ykmsoq7ezvriccbr4r-316718521676.asia-southeast1.run.app';
+      const corsPreflight = await workerEntry.fetch(
+        new Request('https://nexus.manojreddy8022.workers.dev/api/v1/health', {
+          method: 'OPTIONS',
+          headers: { Origin: previewOrigin },
+        }),
+        env
+      );
+      assert.equal(corsPreflight.status, 204);
+      assert.equal(corsPreflight.headers.get('Access-Control-Allow-Origin'), previewOrigin);
+
+      const healthRes = await workerEntry.fetch(
+        new Request('https://nexus.manojreddy8022.workers.dev/api/v1/health', {
+          headers: { Origin: previewOrigin },
+        }),
+        env
+      );
+      assert.equal(healthRes.status, 200);
+      assert.equal(healthRes.headers.get('Access-Control-Allow-Origin'), previewOrigin);
+
+      const evilPreflight = await workerEntry.fetch(
+        new Request('https://nexus.manojreddy8022.workers.dev/api/v1/health', {
+          method: 'OPTIONS',
+          headers: { Origin: 'https://evil.example.com' },
+        }),
+        env
+      );
+      assert.equal(evilPreflight.status, 403);
+
+      // 3. POST /api/v1/qbite/events without NEXUS service-account creds fails with explicit 503 FIRESTORE_SERVICE_AUTH_REQUIRED
+      const ingestNoSaRes = await workerEntry.fetch(
+        new Request('https://nexus.manojreddy8022.workers.dev/api/v1/qbite/events', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ eventId: 'evt-1' }),
+        }),
+        env
+      );
+      assert.equal(ingestNoSaRes.status, 503);
+      const ingestNoSaJson = (await ingestNoSaRes.json()) as { error?: { code?: string } };
+      assert.equal(ingestNoSaJson.error?.code, 'FIRESTORE_SERVICE_AUTH_REQUIRED');
+    } finally {
+      restore();
+      clearQBiteEventJwksCacheForTests();
+      clearNexusFirestoreTokenCacheForTests();
+    }
+  });
 });
+
 
