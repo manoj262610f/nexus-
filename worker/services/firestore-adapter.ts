@@ -110,10 +110,19 @@ export function resolveNexusFirestoreConfig(env?: WorkerEnv): NexusFirestoreConf
 }
 
 export function extractBearerTokenFromRequest(request: Request): string | null {
-  const authHeader = (request.headers.get('Authorization') || '').trim();
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match || !match[1].trim()) return null;
-  return match[1].trim();
+  const candidates = [
+    request.headers.get('X-Nexus-Firebase-Auth'),
+    request.headers.get('Authorization'),
+  ];
+  for (const raw of candidates) {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) continue;
+    const match = trimmed.match(/^Bearer\s+(.+)$/i);
+    if (match && match[1].trim()) {
+      return match[1].trim();
+    }
+  }
+  return null;
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -1055,6 +1064,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
   private initialized = false;
   private initPromise: Promise<void> | null = null;
   private verifiedCallerToken: string | null = null;
+  private verifiedCallerEmail: string | null = null;
 
   constructor(config: NexusFirestoreConfig, env: WorkerEnv, options: FirestoreStorageAdapterOptions = {}) {
     this.config = config;
@@ -1093,6 +1103,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
             throw new FirestoreAdapterAuthError(check.status, check.code, check.message);
           }
           this.verifiedCallerToken = this.options.callerBearerToken;
+          this.verifiedCallerEmail = check.verifiedEmail ?? null;
         }
         return this.verifiedCallerToken;
       }
@@ -1112,6 +1123,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
           throw new FirestoreAdapterAuthError(check.status, check.code, check.message);
         }
         this.verifiedCallerToken = this.options.callerBearerToken;
+        this.verifiedCallerEmail = check.verifiedEmail ?? null;
       }
       return this.verifiedCallerToken;
     }
@@ -1155,10 +1167,27 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     }
 
     if (res.status === 403) {
+      let firestoreReason = '';
+      try {
+        const rawErr = await res.text();
+        if (rawErr) {
+          const parsed = JSON.parse(rawErr) as { error?: { message?: string; status?: string } };
+          const msg = parsed?.error?.message?.trim();
+          const status = parsed?.error?.status?.trim();
+          if (msg || status) {
+            firestoreReason = ` (${[status, msg].filter(Boolean).join(': ').slice(0, 160)})`;
+          }
+        }
+      } catch {
+        // Ignore unparseable error body
+      }
+      const callerDetail = this.verifiedCallerEmail
+        ? ` Verified caller "${this.verifiedCallerEmail}" is not authorized by Firestore rules for database "${this.config.databaseId}".`
+        : '';
       throw new FirestoreAdapterAuthError(
         403,
         'FIRESTORE_PERMISSION_DENIED',
-        'Caller lacks administrator permission in Cloud Firestore security rules for NEXUS operations.'
+        `Caller lacks administrator permission in Cloud Firestore security rules for NEXUS operations.${callerDetail}${firestoreReason}`
       );
     }
 

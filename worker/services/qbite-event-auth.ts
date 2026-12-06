@@ -465,6 +465,18 @@ export async function verifyHmacIngestSignature(
   };
 }
 
+function extractQBiteBearerToken(request: Request): string | null {
+  for (const raw of [request.headers.get('X-Nexus-Firebase-Auth'), request.headers.get('Authorization')]) {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) continue;
+    const match = trimmed.match(/^Bearer\s+(.+)$/i);
+    if (match && match[1].trim()) {
+      return match[1].trim();
+    }
+  }
+  return null;
+}
+
 export async function authenticateQBiteEventRequest(
   request: Request,
   rawBody: string,
@@ -478,9 +490,8 @@ export async function authenticateQBiteEventRequest(
     return verifyHmacIngestSignature(request, rawBody, env, opts?.nowSec);
   }
 
-  const authHeader = (request.headers.get('Authorization') || '').trim();
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match || !match[1].trim()) {
+  const token = extractQBiteBearerToken(request);
+  if (!token) {
     return {
       authenticated: false,
       status: 401,
@@ -489,7 +500,7 @@ export async function authenticateQBiteEventRequest(
     };
   }
 
-  return verifyFirebaseIdToken(match[1].trim(), env, opts);
+  return verifyFirebaseIdToken(token, env, opts);
 }
 
 export async function authenticateQBiteEventsReadRequest(
@@ -516,9 +527,8 @@ export async function authenticateQBiteEventsReadRequest(
     return { authorized: true, actor: hmacResult.sourceId, method: 'HMAC_SHA256' };
   }
 
-  const authHeader = (request.headers.get('Authorization') || '').trim();
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match || !match[1].trim()) {
+  const token = extractQBiteBearerToken(request);
+  if (!token) {
     return {
       authorized: false,
       status: 401,
@@ -526,8 +536,6 @@ export async function authenticateQBiteEventsReadRequest(
       message: 'Authentication required to read QBite operational events.',
     };
   }
-
-  const token = match[1].trim();
   const opsToken = env.NEXUS_OPS_TOKEN?.trim();
   if (isConfiguredSecret(opsToken) && constantTimeEqualHex(token, opsToken)) {
     return { authorized: true, actor: 'nexus-ops-token', method: 'OPS_TOKEN' };
@@ -642,7 +650,7 @@ export function resolveQBiteEventCorsHeaders(request: Request, env: WorkerEnv): 
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-QBite-Signature, X-QBite-Timestamp, X-QBite-Source',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Nexus-Firebase-Auth, X-QBite-Signature, X-QBite-Timestamp, X-QBite-Source',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',
   };

@@ -46,6 +46,7 @@ import { getOperatingMode } from '../context/OperatingModeContext';
 import type { DemoLogFilterParams } from '../demo/demoLogEngine';
 import { demoProvider } from '../demo/demoProvider';
 import { ApiError } from './apiError';
+import { applyFirebaseAuthHeader, buildNonJsonApiError, resolveLiveNexusApiBase } from './apiTransport';
 
 export { ApiError };
 
@@ -56,8 +57,10 @@ const RAW_NEXUS_API_BASE = (
   .replace(/\/+$/, '');
 
 export function resolveNexusApiUrl(path: string): string {
-  if (!RAW_NEXUS_API_BASE || /^https?:\/\//i.test(path)) return path;
-  return `${RAW_NEXUS_API_BASE}${path.startsWith('/') ? path : `/${path}`}`;
+  if (/^https?:\/\//i.test(path)) return path;
+  const baseUrl = resolveLiveNexusApiBase(RAW_NEXUS_API_BASE);
+  if (!baseUrl) return path;
+  return `${baseUrl}${path.startsWith('/') ? path : `/${path}`}`;
 }
 
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
@@ -70,16 +73,16 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
     );
   }
 
-  const mergedHeaders: Record<string, string> = {
+  let mergedHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options?.headers as Record<string, string>) || {}),
   };
 
-  if (!mergedHeaders.Authorization && !mergedHeaders.authorization && auth.currentUser) {
+  if (auth.currentUser) {
     try {
       const idToken = await auth.currentUser.getIdToken();
       if (idToken) {
-        mergedHeaders.Authorization = `Bearer ${idToken}`;
+        mergedHeaders = applyFirebaseAuthHeader(mergedHeaders, idToken, targetUrl);
       }
     } catch {
       // Proceed without token if Firebase Auth token retrieval fails
@@ -113,11 +116,7 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
     }
     data = parsed as Record<string, unknown>;
   } catch {
-    throw new ApiError(
-      res.ok ? 'Server returned malformed JSON.' : `Request failed with status ${res.status}`,
-      res.status || 502,
-      'INVALID_JSON'
-    );
+    throw buildNonJsonApiError(res.status, text, url);
   }
 
   if (!res.ok || data.success === false) {
@@ -136,19 +135,38 @@ async function requestText(url: string): Promise<string> {
       'DEMO_MODE_ISOLATED'
     );
   }
-  const headers: Record<string, string> = {};
+  let headers: Record<string, string> = {};
   if (auth.currentUser) {
     try {
       const idToken = await auth.currentUser.getIdToken();
-      if (idToken) headers.Authorization = `Bearer ${idToken}`;
+      if (idToken) {
+        headers = applyFirebaseAuthHeader(headers, idToken, targetUrl);
+      }
     } catch {
       // Proceed without token if unavailable
     }
   }
-  const res = await fetch(targetUrl, { headers });
+  let res: Response;
+  try {
+    res = await fetch(targetUrl, { headers });
+  } catch (err) {
+    throw new ApiError(
+      err instanceof Error ? `Network error reaching API: ${err.message}` : 'Network error reaching API.',
+      0,
+      'NETWORK_ERROR'
+    );
+  }
   const text = await res.text();
   if (!res.ok) {
-    throw new ApiError(`Request failed (${res.status})`, res.status || 502, 'API_ERROR');
+    try {
+      const parsed = JSON.parse(text) as { error?: { message?: string; code?: string } };
+      if (parsed?.error?.message) {
+        throw new ApiError(parsed.error.message, res.status || 502, parsed.error.code || 'API_ERROR');
+      }
+    } catch (parseErr) {
+      if (parseErr instanceof ApiError) throw parseErr;
+    }
+    throw buildNonJsonApiError(res.status, text, url);
   }
   return text;
 }

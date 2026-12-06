@@ -66,7 +66,12 @@ import { ScenarioLabPage } from './pages/ScenarioLabPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SystemHealthPage } from './pages/SystemHealthPage';
 import { TicketsPage } from './pages/TicketsPage';
-import { ApiError, nexusApi } from './services/api';
+import { nexusApi } from './services/api';
+import {
+  buildUnauthenticatedLiveIssue,
+  classifyLiveConnectionIssue,
+  type LiveConnectionIssue,
+} from './services/apiTransport';
 import type { NavNavigateOptions, NavTab } from './types/nav';
 import type {
   AuditLogRecord,
@@ -167,7 +172,7 @@ export default function App() {
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [tickets, setTickets] = useState<ITTicket[]>([]);
   const [loading, setLoading] = useState(true);
-  const [backendAuthError, setBackendAuthError] = useState<string | null>(null);
+  const [liveConnectionIssue, setLiveConnectionIssue] = useState<LiveConnectionIssue | null>(null);
   const [authBannerError, setAuthBannerError] = useState<string | null>(null);
 
   const [globalSearch, setGlobalSearch] = useState('');
@@ -188,11 +193,23 @@ export default function App() {
   );
 
   const refreshShellData = useCallback(async () => {
+    let latestHealth: HealthCheckReport | null = null;
     try {
-      const healthRes = await nexusApi.getHealth();
-      setHealth(healthRes);
+      latestHealth = await nexusApi.getHealth();
+      setHealth(latestHealth);
     } catch {
       // Health fetch error will be surfaced by main refresh below if needed
+    }
+
+    if (!isDemoMode && authReady && !user) {
+      setSummary(null);
+      setEnterprise(null);
+      setAuditLogs([]);
+      setIncidents([]);
+      setTickets([]);
+      setLiveConnectionIssue(buildUnauthenticatedLiveIssue(latestHealth));
+      setLoading(false);
+      return;
     }
 
     try {
@@ -208,25 +225,36 @@ export default function App() {
       setAuditLogs(auditRes.auditLogs);
       setIncidents(incRes.incidents);
       setTickets(ticketRes.tickets);
-      setBackendAuthError(null);
+      setLiveConnectionIssue(null);
     } catch (err) {
       if (isDemoMode) {
         pushToast('error', 'Failed to refresh demo simulation state', err instanceof Error ? err.message : undefined);
-      } else if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 0 || err.status >= 500)) {
-        setBackendAuthError(err.message);
       } else {
-        pushToast('error', 'Failed to refresh live data', err instanceof Error ? err.message : undefined);
+        const classified = classifyLiveConnectionIssue({
+          err,
+          health: latestHealth,
+          userEmail: user?.email,
+          emailVerified: user?.emailVerified,
+        });
+        if (classified) {
+          setLiveConnectionIssue(classified);
+        } else {
+          pushToast('error', 'Failed to refresh live data', err instanceof Error ? err.message : undefined);
+        }
       }
     } finally {
       setLoading(false);
     }
-  }, [isDemoMode, pushToast]);
+  }, [isDemoMode, authReady, user, pushToast]);
 
   useEffect(() => {
+    if (isDemoMode) {
+      setLiveConnectionIssue(null);
+    }
     if (!isDemoMode && !authReady) return;
     setLoading(true);
     void refreshShellData();
-  }, [isDemoMode, mode, authReady, user?.uid, refreshShellData]);
+  }, [isDemoMode, mode, authReady, user?.uid, user?.emailVerified, refreshShellData]);
 
   useEffect(() => {
     if (!isDemoMode || !entered || !simulationRunning) return;
@@ -332,7 +360,7 @@ export default function App() {
 
   useEffect(() => {
     const q = globalSearch.trim();
-    if (!q) {
+    if (!q || (!isDemoMode && !user)) {
       setSearchResults([]);
       return;
     }
@@ -343,7 +371,7 @@ export default function App() {
         .catch(() => setSearchResults([]));
     }, 180);
     return () => clearTimeout(timer);
-  }, [globalSearch, isDemoMode]);
+  }, [globalSearch, isDemoMode, user]);
 
   const triggerTransitionFeedback = useCallback(() => {
     setRouteTransitioning(true);
@@ -1071,11 +1099,11 @@ export default function App() {
 
         {/* Active Viewport */}
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
-          {!isDemoMode && backendAuthError && (
+          {!isDemoMode && liveConnectionIssue && (
             <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
               <div className="text-amber-200 space-y-0.5">
-                <p className="font-semibold text-amber-100">LIVE MODE Disconnected — External Integration Not Connected</p>
-                <p className="text-amber-200/80">{backendAuthError}</p>
+                <p className="font-semibold text-amber-100">{liveConnectionIssue.title}</p>
+                <p className="text-amber-200/80">{liveConnectionIssue.message}</p>
                 {authBannerError && (
                   <p className="text-rose-300 pt-1 select-all">{authBannerError}</p>
                 )}
@@ -1083,8 +1111,17 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
+                  onClick={() => void refreshShellData()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-[#070B14] hover:border-slate-500 text-slate-200 font-medium"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Retry</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     setAuthBannerError(null);
+                    setLiveConnectionIssue(null);
                     setMode('DEMO');
                     pushToast('info', 'Switched to DEMO MODE', 'Local QBite simulation restored cleanly.');
                   }}
@@ -1093,7 +1130,7 @@ export default function App() {
                   <FlaskConical className="w-3.5 h-3.5" />
                   <span>Use Demo Mode</span>
                 </button>
-                {!user && (
+                {!user ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -1114,6 +1151,18 @@ export default function App() {
                   >
                     <LogIn className="w-3.5 h-3.5" />
                     <span>Sign in with Google</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthBannerError(null);
+                      void signOutUser().then(() => pushToast('info', 'Signed out of Google'));
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-100 font-medium"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Sign out ({user.email || 'Google'})</span>
                   </button>
                 )}
               </div>
