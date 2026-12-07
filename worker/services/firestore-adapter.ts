@@ -2808,11 +2808,16 @@ export class FirestoreStorageAdapter implements StorageAdapter {
 
   public async listQBiteEvents(limit = 50): Promise<QBiteOperationalEventRecord[]> {
     const safeLimit = Math.max(1, Math.min(200, Math.round(limit)));
+    const purpose =
+      this.options.allowServiceAccountFallback || this.options.preferServiceAccountOnly
+        ? 'service'
+        : 'interactive';
     const docs = await this.queryCollection({
       collectionId: 'nexus_qbite_events',
       orderByField: 'receivedAt',
       direction: 'DESCENDING',
       limit: safeLimit,
+      purpose,
     });
     return docs.map((d) => this.mapQBiteEvent(d.data));
   }

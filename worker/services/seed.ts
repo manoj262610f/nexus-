@@ -28,6 +28,7 @@ import { analyzeDiagnosticLogs } from './log-analyzer';
 import { PREDEFINED_RUNBOOKS } from './runbook-engine';
 import { createTicketForIncident } from './ticket-engine';
 import { deterministicTriage } from './triage-engine';
+import type { QBiteServiceTelemetryDomain, QBiteMenuItemDomain } from './integration-adapter';
 
 export const SEED_VERSION = 4;
 
@@ -1374,6 +1375,8 @@ export function computeEnterpriseSnapshot(params: {
   executions: ExecutionRecord[];
   auditLogs: AuditLogRecord[];
   logs?: DiagnosticLogRecord[];
+  liveTelemetry?: QBiteServiceTelemetryDomain[];
+  liveMenuSnapshot?: QBiteMenuItemDomain[];
 }): EnterpriseSnapshot {
   const {
     environmentMode,
@@ -1382,6 +1385,7 @@ export function computeEnterpriseSnapshot(params: {
     incidents,
     executions,
     logs = [],
+    liveTelemetry = [],
   } = params;
   const nowIso = new Date().toISOString();
 
@@ -1397,6 +1401,10 @@ export function computeEnterpriseSnapshot(params: {
     const activeIncidentIds = activeIncidents.map((i) => i.id);
     const associatedLogCount = logs.filter((l) => matchingIncidents.some((m) => m.id === l.incidentId)).length;
 
+    const realTel = realQBiteConnected && Array.isArray(liveTelemetry)
+      ? liveTelemetry.find((t) => t.serviceId === meta.id)
+      : null;
+
     let healthStatus: ServiceHealthStatus = 'HEALTHY';
     let cpuPercent = 22;
     let memoryPercent = 41;
@@ -1407,8 +1415,19 @@ export function computeEnterpriseSnapshot(params: {
     let poolUsage = '16 / 100 connections (Simulated)';
     let paymentConnectivity = 'SIMULATED SYNC OK';
     let note = 'Simulated nominal QBite service state.';
+    let isSimulated = true;
 
-    if (environmentMode === 'NORMAL' || environmentMode === 'RECOVERED') {
+    if (realTel) {
+      healthStatus = realTel.healthStatus;
+      responseTimeMs = realTel.responseTimeMs;
+      errorRatePercent = realTel.errorRatePercent;
+      requestCount = realTel.requestCount;
+      httpCode = healthStatus === 'UNHEALTHY' ? 503 : healthStatus === 'DEGRADED' ? 500 : 200;
+      poolUsage = 'Read-only Firestore REST connection (ai-studio-6a32d158-9da5-4a95-8048-53f9ee9259ff)';
+      paymentConnectivity = 'LIVE FIRESTORE READ-ONLY SYNC OK';
+      note = `Live read-only QBite Firestore telemetry verified at ${realTel.checkedAt}.`;
+      isSimulated = false;
+    } else if (environmentMode === 'NORMAL' || environmentMode === 'RECOVERED') {
       healthStatus = 'HEALTHY';
       note =
         environmentMode === 'RECOVERED'
@@ -1483,7 +1502,7 @@ export function computeEnterpriseSnapshot(params: {
       dependencies: meta.dependencies,
       affectedWorkflows: meta.affectedWorkflows,
       associatedLogCount,
-      isSimulated: true,
+      isSimulated,
       metrics: {
         cpuPercent,
         memoryPercent,
@@ -1671,8 +1690,9 @@ export function computeEnterpriseSnapshot(params: {
   ];
 
   return {
-    simulatedBanner:
-      'SIMULATION MODE ACTIVE — QBite – SVCE Smart Cafe virtual infrastructure & telemetry are synthetic (Real QBite / Firebase not connected yet)',
+    simulatedBanner: realQBiteConnected
+      ? 'REAL QBITE MODE ACTIVE — Connected read-only to production named Firestore database (ai-studio-6a32d158-9da5-4a95-8048-53f9ee9259ff) on project hypnic-factor-nlcf1. Zero writes / zero PII.'
+      : 'SIMULATION MODE ACTIVE — QBite – SVCE Smart Cafe virtual infrastructure & telemetry are synthetic (Real QBite / Firebase not connected yet)',
     companyName: 'QBite – SVCE Smart Cafe',
     industry: 'Campus Smart Cafeteria & Food Operations',
     environment: 'QBite Simulation Sandbox (svce-smart-cafe-sim)',

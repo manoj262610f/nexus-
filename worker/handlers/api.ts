@@ -49,6 +49,8 @@ import {
   QBITE_INTEGRATION_NOTICE,
   QBiteLiveAdapter,
   QBiteSimulationAdapter,
+  type QBiteServiceTelemetryDomain,
+  type QBiteMenuItemDomain,
 } from '../services/integration-adapter';
 import { analyzeDiagnosticLogs } from '../services/log-analyzer';
 import {
@@ -244,10 +246,18 @@ export async function handleEnterpriseSnapshot(storage: StorageAdapter, env?: Wo
   ]);
 
   let realQBiteConnected = false;
+  let liveTelemetry: QBiteServiceTelemetryDomain[] = [];
+  let liveMenuSnapshot: QBiteMenuItemDomain[] = [];
   if (integrationMode === 'REAL_QBITE' && hasRealQBiteConfiguration(env)) {
     const liveAdapter = new QBiteLiveAdapter(env);
     const health = await liveAdapter.checkServiceHealth();
     realQBiteConnected = health.ok && liveAdapter.isConnected;
+    if (realQBiteConnected) {
+      [liveTelemetry, liveMenuSnapshot] = await Promise.all([
+        liveAdapter.fetchRecentTelemetry(),
+        liveAdapter.fetchMenuOperationalItems(),
+      ]);
+    }
   }
 
   const enterprise = computeEnterpriseSnapshot({
@@ -258,6 +268,8 @@ export async function handleEnterpriseSnapshot(storage: StorageAdapter, env?: Wo
     executions,
     auditLogs,
     logs,
+    liveTelemetry,
+    liveMenuSnapshot,
   });
 
   return jsonResponse({ enterprise });

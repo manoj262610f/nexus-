@@ -19,6 +19,11 @@ interface AuthContext {
 
 const RULES_PATH = path.resolve(process.cwd(), 'firestore.rules');
 const BLUEPRINT_PATH = path.resolve(process.cwd(), 'firebase-blueprint.json');
+const BOOTSTRAPPED_ADMIN_EMAILS = [
+  'manojreddy8022@gmail.com',
+  'ManojReddy8022@gmail.com',
+  'MANOJREDDY8022@gmail.com',
+];
 const BOOTSTRAPPED_ADMIN_EMAIL = 'manojreddy8022@gmail.com';
 const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const SERVER_TIME_TOKEN = '__REQUEST_TIME__';
@@ -28,7 +33,12 @@ function isValidId(id: unknown): id is string {
 }
 
 function isBootstrappedAdmin(auth: AuthContext | null): boolean {
-  return Boolean(auth && auth.emailVerified && auth.email === BOOTSTRAPPED_ADMIN_EMAIL);
+  return Boolean(
+    auth &&
+      auth.emailVerified &&
+      typeof auth.email === 'string' &&
+      BOOTSTRAPPED_ADMIN_EMAILS.includes(auth.email)
+  );
 }
 
 function hasExactKeys(data: Record<string, unknown>, required: string[], allowed: string[]): boolean {
@@ -715,7 +725,9 @@ test('NEXUS backend collections reject unauthenticated, unverified, and non-admi
 
   const studentAuth: AuthContext = { uid: 'student-1', email: 'student@svce.ac.in', emailVerified: true };
   const unverifiedAdmin: AuthContext = { uid: 'spoof-uid', email: BOOTSTRAPPED_ADMIN_EMAIL, emailVerified: false };
-  const bootstrappedAdmin: AuthContext = { uid: 'admin-root', email: BOOTSTRAPPED_ADMIN_EMAIL, emailVerified: true };
+  const bootstrappedAdmin: AuthContext = { uid: 'admin-root', email: 'manojreddy8022@gmail.com', emailVerified: true };
+  const titleCaseAdmin: AuthContext = { uid: 'admin-title', email: 'ManojReddy8022@gmail.com', emailVerified: true };
+  const upperCaseAdmin: AuthContext = { uid: 'admin-upper', email: 'MANOJREDDY8022@gmail.com', emailVerified: true };
   const removedAdmin: AuthContext = { uid: 'former-admin', email: 'manojreddy8283@gmail.com', emailVerified: true };
   const grantedAdmin: AuthContext = { uid: 'sre-2', email: 'sre@svce.ac.in', emailVerified: true };
 
@@ -728,6 +740,8 @@ test('NEXUS backend collections reject unauthenticated, unverified, and non-admi
   assert.equal(simulateNexusAccess(removedAdmin, false, 'get'), 'PERMISSION_DENIED');
   assert.equal(simulateNexusAccess(grantedAdmin, true, 'get'), 'ALLOW');
   assert.equal(simulateNexusAccess(bootstrappedAdmin, false, 'list'), 'ALLOW');
+  assert.equal(simulateNexusAccess(titleCaseAdmin, false, 'list'), 'ALLOW');
+  assert.equal(simulateNexusAccess(upperCaseAdmin, false, 'list'), 'ALLOW');
 
   // Non-admin operator can check existence of own deterministic default workspace, but cannot probe another user's missing workspace
   assert.equal(
@@ -765,8 +779,11 @@ test('Firestore rules completeness audit: every client/server collection is expl
     'utf8'
   );
 
-  // Only manojreddy8022@gmail.com may be hardcoded as bootstrapped admin
-  assert.match(rulesText, /request\.auth\.token\.email\s*==\s*'manojreddy8022@gmail\.com'/);
+  // Only manojreddy8022@gmail.com variants may be hardcoded as bootstrapped admin
+  assert.match(
+    rulesText,
+    /request\.auth\.token\.email\s+in\s+\[[\s\S]*?'manojreddy8022@gmail\.com'[\s\S]*?'ManojReddy8022@gmail\.com'[\s\S]*?'MANOJREDDY8022@gmail\.com'[\s\S]*?\]/
+  );
   assert.ok(!rulesText.includes('manojreddy8283@gmail.com'));
 
   // Extract all nexus_* collection names referenced in server adapter and client realtime service

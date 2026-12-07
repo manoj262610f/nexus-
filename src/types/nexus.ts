@@ -427,7 +427,7 @@ export interface VirtualService {
   dependencies: string[];
   affectedWorkflows: string[];
   associatedLogCount: number;
-  isSimulated: true;
+  isSimulated: boolean;
   metrics: {
     cpuPercent: number;
     memoryPercent: number;
