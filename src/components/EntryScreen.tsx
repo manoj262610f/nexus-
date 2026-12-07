@@ -4,17 +4,23 @@ import { useOperatingMode } from '../context/OperatingModeContext';
 import { formatFirebaseAuthError } from '../firebase/authError';
 import { useFirebase } from '../firebase/FirebaseProvider';
 
+import { resolveEffectiveAiDiagnostics } from './AiDiagnosticsPanel';
+import type { HealthCheckReport } from '../types/nexus';
+
 interface EntryScreenProps {
   storageMode: 'FIRESTORE' | 'DEMO_ADAPTER';
   geminiConfigured: boolean;
+  health?: HealthCheckReport | null;
   onEnter: (operatorName: string, startMissionMode: boolean) => void;
 }
 
-export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScreenProps) {
+export function EntryScreen({ storageMode, geminiConfigured, health = null, onEnter }: EntryScreenProps) {
   const { user, authBusy, firestoreOnline, metadata, signInWithGoogle, signOutUser } = useFirebase();
   const { mode, setMode, isDemoMode } = useOperatingMode();
   const [operatorName, setOperatorName] = useState('Alex Rivera (Demo SRE Lead)');
   const [authError, setAuthError] = useState<string | null>(null);
+  const aiDiag = resolveEffectiveAiDiagnostics(health, isDemoMode);
+  const liveConnected = !isDemoMode && (aiDiag.connectionState === 'CONNECTED' || (geminiConfigured && aiDiag.status !== 'ERROR' && aiDiag.status !== 'NOT_CONFIGURED'));
 
   const effectiveOperator = user?.displayName || operatorName;
 
@@ -176,12 +182,22 @@ export function EntryScreen({ storageMode, geminiConfigured, onEnter }: EntryScr
                 </div>
                 <div className="flex items-center justify-between text-slate-300">
                   <span className="text-slate-400">AI Intelligence</span>
-                  <span className={`font-mono ${!isDemoMode && geminiConfigured ? 'text-emerald-400' : 'text-amber-400'}`}>
+                  <span
+                    className={`font-mono ${
+                      isDemoMode
+                        ? 'text-cyan-400'
+                        : liveConnected
+                          ? 'text-emerald-400'
+                          : aiDiag.connectionState === 'ERROR'
+                            ? 'text-rose-400'
+                            : 'text-amber-400'
+                    }`}
+                  >
                     {isDemoMode
-                      ? 'Simulated AI Engine (Offline)'
-                      : geminiConfigured
-                        ? 'Gemini Live Server'
-                        : 'Not Connected'}
+                      ? 'SIMULATED AI CONNECTED'
+                      : liveConnected
+                        ? 'CONNECTED (Gemini)'
+                        : aiDiag.connectionState}
                   </span>
                 </div>
                 {!isDemoMode && (

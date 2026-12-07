@@ -24,6 +24,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { resolveEffectiveAiDiagnostics } from './components/AiDiagnosticsPanel';
 import { CloudWatchlistDrawer } from './components/CloudWatchlistDrawer';
 import { EntryScreen } from './components/EntryScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -74,6 +75,7 @@ import {
 } from './services/apiTransport';
 import type { NavNavigateOptions, NavTab } from './types/nav';
 import type {
+  AiDiagnosticsReport,
   AuditLogRecord,
   DashboardSummary,
   EnterpriseSnapshot,
@@ -460,6 +462,25 @@ export default function App() {
     setEntered(false);
   };
 
+  const handleAiDiagnosticsUpdated = useCallback(
+    (aiDiagnostics: AiDiagnosticsReport, gemini: HealthCheckReport['gemini']) => {
+      setHealth((prev) =>
+        prev
+          ? {
+              ...prev,
+              checkedAt: aiDiagnostics.checkedAt,
+              gemini,
+              aiDiagnostics,
+            }
+          : null
+      );
+    },
+    []
+  );
+
+  const effectiveAiDiag = resolveEffectiveAiDiagnostics(health, isDemoMode);
+  const geminiLiveConnected = !isDemoMode && effectiveAiDiag.connectionState === 'CONNECTED';
+
   if (!entered) {
     return (
       <>
@@ -468,7 +489,8 @@ export default function App() {
             summary?.storageMode ||
             (health?.database.engine.toLowerCase().includes('firestore') ? 'FIRESTORE' : 'DEMO_ADAPTER')
           }
-          geminiConfigured={Boolean(summary?.geminiConfigured || health?.gemini.status === 'CONFIGURED')}
+          geminiConfigured={geminiLiveConnected}
+          health={health}
           onEnter={(name, startMissionMode) => {
             setOperatorName(name);
             try {
@@ -488,7 +510,6 @@ export default function App() {
   const pendingApprovalsCount = summary?.pendingApprovals.length || 0;
   const criticalCount = summary?.criticalAlerts.length || 0;
   const notificationCount = pendingApprovalsCount + criticalCount;
-  const geminiConfigured = health?.gemini.status === 'CONFIGURED' || Boolean(summary?.geminiConfigured);
 
   const activeTicketContext = selectedTicketId
     ? tickets.find((t) => t.id === selectedTicketId) || null
@@ -810,17 +831,19 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleNavigate('health')}
-              title="View System Connectivity Diagnostics"
+              title={`AI Provider: ${effectiveAiDiag.provider} (${effectiveAiDiag.connectionState})`}
               className={`hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono whitespace-nowrap transition-colors ${
                 isDemoMode
                   ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300 hover:border-cyan-400'
-                  : geminiConfigured
+                  : effectiveAiDiag.connectionState === 'CONNECTED'
                     ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:border-emerald-400'
-                    : 'border-amber-500/30 bg-amber-500/10 text-amber-300 hover:border-amber-400'
+                    : effectiveAiDiag.connectionState === 'ERROR'
+                      ? 'border-rose-500/30 bg-rose-500/10 text-rose-300 hover:border-rose-400'
+                      : 'border-amber-500/30 bg-amber-500/10 text-amber-300 hover:border-amber-400'
               }`}
             >
               <span>
-                {isDemoMode ? 'AI: Simulated Demo' : geminiConfigured ? 'AI: Gemini Live Ready' : 'AI: Live Offline'}
+                {isDemoMode ? 'AI: SIMULATED AI CONNECTED' : `AI: ${effectiveAiDiag.connectionState}`}
               </span>
             </button>
 
@@ -1187,6 +1210,8 @@ export default function App() {
                     loading={loading}
                     onNavigate={handleNavigate}
                     onLaunchMissionMode={(incidentId) => handleLaunchMissionMode(incidentId)}
+                    onAiDiagnosticsUpdated={handleAiDiagnosticsUpdated}
+                    onToast={pushToast}
                   />
                 )}
 
@@ -1356,7 +1381,13 @@ export default function App() {
                 )}
 
                 {activeTab === 'health' && (
-                  <SystemHealthPage health={health} loading={loading} onRefresh={refreshShellData} />
+                  <SystemHealthPage
+                    health={health}
+                    loading={loading}
+                    onRefresh={refreshShellData}
+                    onAiDiagnosticsUpdated={handleAiDiagnosticsUpdated}
+                    onToast={pushToast}
+                  />
                 )}
 
                 {activeTab === 'settings' && (
@@ -1364,6 +1395,7 @@ export default function App() {
                     operatorName={operatorName}
                     onChangeOperator={setOperatorName}
                     health={health}
+                    onAiDiagnosticsUpdated={handleAiDiagnosticsUpdated}
                     onNavigate={handleNavigate}
                     onLaunchMissionMode={(incidentId) => handleLaunchMissionMode(incidentId)}
                     onDemoResetComplete={() => {

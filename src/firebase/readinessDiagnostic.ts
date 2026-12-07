@@ -1,3 +1,4 @@
+import { diagnoseFirebaseIdTokenClaims, type FirebaseIdTokenClaimDiagnostic } from './tokenClaimsDiagnostic';
 import { getDefaultWorkspaceId } from './workspaceService';
 
 export type FirestoreDiagnosticCategory =
@@ -36,6 +37,7 @@ export interface FirestoreReadinessReport {
   overallStatus: FirestoreDiagnosticCategory;
   readOnlyGuarantee: true;
   auth: FirestoreAuthDiagnosticState;
+  tokenClaims?: FirebaseIdTokenClaimDiagnostic | null;
   probes: FirestoreProbeResult[];
   summary: string;
 }
@@ -162,11 +164,15 @@ export async function runReadOnlyFirestoreDiagnostic(params: {
   projectId: string;
   databaseId: string;
   currentUser: DiagnosticUserLike | null;
+  idToken?: string | null;
   adapter: ReadOnlyProbeAdapter;
 }): Promise<FirestoreReadinessReport> {
-  const { projectId, databaseId, currentUser, adapter } = params;
+  const { projectId, databaseId, currentUser, idToken, adapter } = params;
   const checkedAt = new Date().toISOString();
   const isAuthenticated = Boolean(currentUser?.uid);
+  const tokenClaims = idToken
+    ? diagnoseFirebaseIdTokenClaims(idToken, { expectedProjectId: projectId })
+    : null;
 
   const authState: FirestoreAuthDiagnosticState = {
     signedIn: isAuthenticated,
@@ -357,6 +363,7 @@ export async function runReadOnlyFirestoreDiagnostic(params: {
     overallStatus,
     readOnlyGuarantee: true,
     auth: authState,
+    tokenClaims,
     probes,
     summary: summaryByStatus[overallStatus],
   };

@@ -1,5 +1,6 @@
 import type {
   AITriageResult,
+  AiDiagnosticsReport,
   ApiResponse,
   ApprovalRecord,
   AuditLogRecord,
@@ -41,7 +42,8 @@ import type {
   TicketPriority,
   TicketStatus,
 } from '../types/nexus';
-import { auth } from '../firebase/config';
+import { auth, firebaseMetadata } from '../firebase/config';
+import { diagnoseFirebaseIdTokenClaims } from '../firebase/tokenClaimsDiagnostic';
 import { getOperatingMode } from '../context/OperatingModeContext';
 import type { DemoLogFilterParams } from '../demo/demoLogEngine';
 import { demoProvider } from '../demo/demoProvider';
@@ -63,6 +65,24 @@ export function resolveNexusApiUrl(path: string): string {
   return `${baseUrl}${path.startsWith('/') ? path : `/${path}`}`;
 }
 
+async function resolveCurrentUserIdToken(): Promise<string | null> {
+  if (!auth.currentUser) return null;
+  try {
+    let idToken = await auth.currentUser.getIdToken();
+    if (idToken) {
+      const diag = diagnoseFirebaseIdTokenClaims(idToken, {
+        expectedProjectId: firebaseMetadata.projectId,
+      });
+      if (!diag.notExpired) {
+        idToken = await auth.currentUser.getIdToken(true);
+      }
+    }
+    return idToken || null;
+  } catch {
+    return null;
+  }
+}
+
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
   const targetUrl = resolveNexusApiUrl(url);
   if (getOperatingMode() === 'DEMO') {
@@ -78,15 +98,9 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
     ...((options?.headers as Record<string, string>) || {}),
   };
 
-  if (auth.currentUser) {
-    try {
-      const idToken = await auth.currentUser.getIdToken();
-      if (idToken) {
-        mergedHeaders = applyFirebaseAuthHeader(mergedHeaders, idToken, targetUrl);
-      }
-    } catch {
-      // Proceed without token if Firebase Auth token retrieval fails
-    }
+  const idToken = await resolveCurrentUserIdToken();
+  if (idToken) {
+    mergedHeaders = applyFirebaseAuthHeader(mergedHeaders, idToken, targetUrl);
   }
 
   let res: Response;
@@ -136,15 +150,9 @@ async function requestText(url: string): Promise<string> {
     );
   }
   let headers: Record<string, string> = {};
-  if (auth.currentUser) {
-    try {
-      const idToken = await auth.currentUser.getIdToken();
-      if (idToken) {
-        headers = applyFirebaseAuthHeader(headers, idToken, targetUrl);
-      }
-    } catch {
-      // Proceed without token if unavailable
-    }
+  const idToken = await resolveCurrentUserIdToken();
+  if (idToken) {
+    headers = applyFirebaseAuthHeader(headers, idToken, targetUrl);
   }
   let res: Response;
   try {
@@ -359,6 +367,12 @@ export interface AnalyticsResponse {
 
 export const liveNexusApi = {
   getHealth: () => requestJson<HealthCheckReport>('/api/v1/health'),
+
+  probeAiHealth: () =>
+    requestJson<{ aiDiagnostics: AiDiagnosticsReport; gemini: HealthCheckReport['gemini'] }>(
+      '/api/v1/ai/health',
+      { method: 'POST' }
+    ),
 
   getEnterprise: () => requestJson<{ enterprise: EnterpriseSnapshot }>('/api/v1/enterprise'),
 
@@ -1000,6 +1014,7 @@ function dispatchMode<K extends keyof LiveApiType>(key: K): LiveApiType[K] {
 
 export const nexusApi: LiveApiType = {
   getHealth: dispatchMode('getHealth'),
+  probeAiHealth: dispatchMode('probeAiHealth'),
   getEnterprise: dispatchMode('getEnterprise'),
   setEnvironmentMode: dispatchMode('setEnvironmentMode'),
   listScenarios: dispatchMode('listScenarios'),

@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import type {
+  AiDiagnosticsReport,
   DiagnosticLogRecord,
   Incident,
   InvestigationRecord,
@@ -451,6 +452,223 @@ export function parseAndFormatGeminiError(err: unknown, modelName: string): Gemi
     Boolean(status && status >= 500),
     `Gemini API error (${modelName}): ${rawMessage || 'Unexpected upstream failure.'}`
   );
+}
+
+export function isGeminiApiKeyConfigured(apiKey?: string): boolean {
+  const trimmed = (apiKey || '').trim();
+  if (!trimmed) return false;
+  return !/^(NOT_CONFIGURED|REPLACE_WITH_|YOUR_|MY_GEMINI_API_KEY|MY_)/i.test(trimmed);
+}
+
+export function sanitizeGeminiHealthMessage(message: string): string {
+  return message
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED_API_KEY]')
+    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
+    .slice(0, 400);
+}
+
+interface GeminiHealthCacheState {
+  configTag: string;
+  lastSuccessfulHealthCheck: string | null;
+  lastConnectionError: string | null;
+  lastCheckedAtMs: number;
+  endpointVerified: boolean;
+  verifiedModel: string | null;
+}
+
+const GEMINI_HEALTH_CACHE_TTL_MS = 60_000;
+let geminiHealthCache: GeminiHealthCacheState | null = null;
+
+function computeNonSecretConfigTag(apiKey: string, modelName: string): string {
+  const input = `${modelName}::${apiKey}`;
+  let h1 = 2166136261;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 16777619);
+    h2 ^= (ch + i) & 0xff;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16)}-${(h2 >>> 0).toString(16)}`;
+}
+
+export function clearGeminiHealthCacheForTests(): void {
+  geminiHealthCache = null;
+}
+
+export type GeminiModelProbeFn = (args: {
+  apiKey: string;
+  model: string;
+}) => Promise<{ name?: string; displayName?: string }>;
+
+export interface CheckGeminiProviderHealthOptions {
+  apiKey?: string;
+  modelName?: string;
+  operatingMode?: 'LIVE' | 'DEMO';
+  forceRefresh?: boolean;
+  timeoutMs?: number;
+  probeFn?: GeminiModelProbeFn;
+}
+
+export async function checkGeminiProviderHealth(
+  options: CheckGeminiProviderHealthOptions
+): Promise<AiDiagnosticsReport> {
+  const checkedAt = new Date().toISOString();
+  const primaryModel = (options.modelName || 'gemini-4-hydrogen').trim() || 'gemini-4-hydrogen';
+  const operatingMode = options.operatingMode === 'DEMO' ? 'DEMO' : 'LIVE';
+
+  if (operatingMode === 'DEMO') {
+    return {
+      provider: 'NEXUS Local Demo Engine (Simulated)',
+      connectionState: 'SIMULATED AI CONNECTED',
+      status: 'SIMULATED_CONNECTED',
+      modelConfigured: 'simulated-demo-analyzer',
+      apiKeyConfigured: false,
+      lastSuccessfulHealthCheck: checkedAt,
+      lastConnectionError: null,
+      operatingMode: 'DEMO',
+      checkedAt,
+      endpointVerified: true,
+      detail:
+        'SIMULATED AI CONNECTED — Local deterministic AI investigation, triage, RCA & Copilot engines are active in Demo Sandbox.',
+    };
+  }
+
+  const trimmedKey = (options.apiKey || '').trim();
+  const keyConfigured = isGeminiApiKeyConfigured(trimmedKey);
+
+  if (!keyConfigured) {
+    return {
+      provider: 'Google Gemini API',
+      connectionState: 'NOT CONNECTED',
+      status: 'NOT_CONFIGURED',
+      modelConfigured: primaryModel,
+      apiKeyConfigured: false,
+      lastSuccessfulHealthCheck: null,
+      lastConnectionError: 'GEMINI_API_KEY is not configured in server secrets or environment variables.',
+      operatingMode: 'LIVE',
+      checkedAt,
+      endpointVerified: false,
+      detail: `GEMINI_API_KEY is not configured on the server; configure Cloudflare Worker secret GEMINI_API_KEY (${primaryModel}).`,
+    };
+  }
+
+  const configTag = computeNonSecretConfigTag(trimmedKey, primaryModel);
+  const sameConfigCache = geminiHealthCache && geminiHealthCache.configTag === configTag ? geminiHealthCache : null;
+  const cacheFresh = Boolean(
+    sameConfigCache &&
+      sameConfigCache.endpointVerified &&
+      !options.forceRefresh &&
+      !options.probeFn &&
+      Date.now() - sameConfigCache.lastCheckedAtMs < GEMINI_HEALTH_CACHE_TTL_MS
+  );
+
+  if (cacheFresh && sameConfigCache) {
+    return {
+      provider: 'Google Gemini API',
+      connectionState: 'CONNECTED',
+      status: 'CONNECTED',
+      modelConfigured: sameConfigCache.verifiedModel || primaryModel,
+      apiKeyConfigured: true,
+      lastSuccessfulHealthCheck: sameConfigCache.lastSuccessfulHealthCheck,
+      lastConnectionError: null,
+      operatingMode: 'LIVE',
+      checkedAt,
+      endpointVerified: true,
+      detail: `Verified Google Gemini API authentication, endpoint connectivity, and model availability (${sameConfigCache.verifiedModel || primaryModel}).`,
+    };
+  }
+
+  const timeoutMs = Math.max(1000, Math.min(15000, options.timeoutMs || 8000));
+
+  try {
+    const probePromise = options.probeFn
+      ? options.probeFn({ apiKey: trimmedKey, model: primaryModel })
+      : new GoogleGenAI({
+          apiKey: trimmedKey,
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build',
+            },
+          },
+        }).models.get({ model: primaryModel });
+
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    const modelMeta = await Promise.race([
+      probePromise,
+      new Promise<never>((_, reject) => {
+        timeoutHandle = setTimeout(() => {
+          reject(
+            new GeminiInvestigationError(
+              'GEMINI_TIMEOUT',
+              504,
+              true,
+              `Gemini provider health check timed out after ${Math.round(timeoutMs / 1000)}s (${primaryModel}).`
+            )
+          );
+        }, timeoutMs);
+      }),
+    ]).finally(() => {
+      if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
+    });
+
+    const verifiedName =
+      typeof modelMeta?.name === 'string' && modelMeta.name.trim()
+        ? modelMeta.name.replace(/^models\//, '')
+        : primaryModel;
+
+    geminiHealthCache = {
+      configTag,
+      lastSuccessfulHealthCheck: checkedAt,
+      lastConnectionError: null,
+      lastCheckedAtMs: Date.now(),
+      endpointVerified: true,
+      verifiedModel: verifiedName,
+    };
+
+    return {
+      provider: 'Google Gemini API',
+      connectionState: 'CONNECTED',
+      status: 'CONNECTED',
+      modelConfigured: primaryModel,
+      apiKeyConfigured: true,
+      lastSuccessfulHealthCheck: checkedAt,
+      lastConnectionError: null,
+      operatingMode: 'LIVE',
+      checkedAt,
+      endpointVerified: true,
+      detail: `Verified Google Gemini API authentication, endpoint connectivity, and model availability (${verifiedName}).`,
+    };
+  } catch (err) {
+    const formatted = parseAndFormatGeminiError(err, primaryModel);
+    const safeError = sanitizeGeminiHealthMessage(formatted.message);
+    const priorSuccess = sameConfigCache?.lastSuccessfulHealthCheck || null;
+
+    geminiHealthCache = {
+      configTag,
+      lastSuccessfulHealthCheck: priorSuccess,
+      lastConnectionError: safeError,
+      lastCheckedAtMs: Date.now(),
+      endpointVerified: false,
+      verifiedModel: null,
+    };
+
+    return {
+      provider: 'Google Gemini API',
+      connectionState: 'ERROR',
+      status: 'ERROR',
+      modelConfigured: primaryModel,
+      apiKeyConfigured: true,
+      lastSuccessfulHealthCheck: priorSuccess,
+      lastConnectionError: safeError,
+      operatingMode: 'LIVE',
+      checkedAt,
+      endpointVerified: false,
+      detail: safeError,
+    };
+  }
 }
 
 function stripJsonCodeFences(rawText: string): string {

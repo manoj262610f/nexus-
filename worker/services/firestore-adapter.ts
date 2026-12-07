@@ -19,7 +19,11 @@ import type {
 } from '../../src/types/nexus';
 import type { WorkerEnv } from '../types/env';
 import { ensureCompleteInvestigationRecord } from './gemini';
-import { verifyFirebaseIdToken } from './qbite-event-auth';
+import {
+  diagnoseFirebaseIdTokenClaims,
+  type FirebaseIdTokenClaimDiagnostic,
+  verifyFirebaseIdToken,
+} from './qbite-event-auth';
 import { PREDEFINED_RUNBOOKS } from './runbook-engine';
 import {
   buildScenarioBaselineData,
@@ -239,36 +243,12 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = DEFA
   }
 }
 
-async function getMetadataServerAccessToken(): Promise<string | null> {
-  try {
-    const res = await fetchWithTimeout(
-      'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',
-      {
-        headers: { 'Metadata-Flavor': 'Google' },
-      },
-      1500
-    );
-    if (res.ok) {
-      const data = (await res.json()) as { access_token?: string };
-      if (data?.access_token) return data.access_token;
-    }
-  } catch {
-    // Metadata server not reachable
-  }
-  return null;
-}
-
 async function getServiceAccountAccessToken(config: NexusFirestoreConfig): Promise<string> {
-  const metadataToken = await getMetadataServerAccessToken().catch(() => null);
-  if (metadataToken) {
-    return metadataToken;
-  }
-
   if (!config.clientEmail || !config.privateKey) {
     throw new FirestoreAdapterAuthError(
       503,
       'FIRESTORE_SERVICE_AUTH_REQUIRED',
-      'Server-side Cloud Firestore service-account credentials or GCP metadata token are not configured on this project.'
+      'Server-side Cloud Firestore service-account credentials are not configured on this project.'
     );
   }
 
@@ -1089,6 +1069,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
   private initPromise: Promise<void> | null = null;
   private verifiedCallerToken: string | null = null;
   private verifiedCallerEmail: string | null = null;
+  private lastClaimDiagnostic: FirebaseIdTokenClaimDiagnostic | null = null;
 
   constructor(config: NexusFirestoreConfig, env: WorkerEnv, options: FirestoreStorageAdapterOptions = {}) {
     this.config = config;
@@ -1113,23 +1094,37 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     return `${this.documentsBasePath}/${collectionName}/${docId}`;
   }
 
+  private async verifyAndBindCallerToken(bearerToken: string): Promise<string> {
+    if (!this.verifiedCallerToken) {
+      const expectedAdminEmail =
+        (this.env.NEXUS_ADMIN_EMAILS || 'manojreddy8022@gmail.com')
+          .split(',')
+          .map((e) => e.trim())
+          .find(Boolean) || 'manojreddy8022@gmail.com';
+      this.lastClaimDiagnostic = diagnoseFirebaseIdTokenClaims(bearerToken, {
+        expectedProjectId: this.config.projectId,
+        expectedAdminEmail,
+      });
+
+      const check = await verifyFirebaseIdToken(bearerToken, this.env, {
+        projectIdOverride: this.config.projectId,
+      });
+      if (!check.authenticated) {
+        throw new FirestoreAdapterAuthError(check.status, check.code, check.message);
+      }
+      this.verifiedCallerToken = bearerToken;
+      this.verifiedCallerEmail = check.verifiedEmail ?? null;
+    }
+    return this.verifiedCallerToken;
+  }
+
   private async resolveAuthHeaderToken(purpose: 'interactive' | 'service'): Promise<string> {
     if (purpose === 'service' || this.options.preferServiceAccountOnly) {
       if (this.hasServiceAccount) {
         return getServiceAccountAccessToken(this.config);
       }
       if (this.options.callerBearerToken && !this.options.preferServiceAccountOnly) {
-        if (!this.verifiedCallerToken) {
-          const check = await verifyFirebaseIdToken(this.options.callerBearerToken, this.env, {
-            projectIdOverride: this.config.projectId,
-          });
-          if (!check.authenticated) {
-            throw new FirestoreAdapterAuthError(check.status, check.code, check.message);
-          }
-          this.verifiedCallerToken = this.options.callerBearerToken;
-          this.verifiedCallerEmail = check.verifiedEmail ?? null;
-        }
-        return this.verifiedCallerToken;
+        return this.verifyAndBindCallerToken(this.options.callerBearerToken);
       }
       throw new FirestoreAdapterAuthError(
         503,
@@ -1139,28 +1134,7 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     }
 
     if (this.options.callerBearerToken) {
-      if (!this.verifiedCallerToken) {
-        const check = await verifyFirebaseIdToken(this.options.callerBearerToken, this.env, {
-          projectIdOverride: this.config.projectId,
-        });
-        if (!check.authenticated) {
-          throw new FirestoreAdapterAuthError(check.status, check.code, check.message);
-        }
-        this.verifiedCallerToken = this.options.callerBearerToken;
-        this.verifiedCallerEmail = check.verifiedEmail ?? null;
-      }
-      if (this.verifiedCallerEmail && this.verifiedCallerEmail.toLowerCase() === 'manojreddy8022@gmail.com') {
-        try {
-          const metaToken = await getMetadataServerAccessToken().catch(() => null);
-          if (metaToken) return metaToken;
-          if (this.hasServiceAccount) {
-            return await getServiceAccountAccessToken(this.config);
-          }
-        } catch {
-          // Fall back
-        }
-      }
-      return this.verifiedCallerToken;
+      return this.verifyAndBindCallerToken(this.options.callerBearerToken);
     }
 
     if (this.options.allowServiceAccountFallback && this.hasServiceAccount) {
@@ -1172,6 +1146,13 @@ export class FirestoreStorageAdapter implements StorageAdapter {
       'AUTH_REQUIRED',
       'Authentication required. Sign in with an authorized NEXUS Google operator account to access Cloud Firestore.'
     );
+  }
+
+  private sanitizeFirestorePathForLog(pathAndQuery: string): string {
+    const pathOnly = (pathAndQuery.split('?')[0] || '').trim();
+    if (!pathOnly) return '/documents';
+    if (pathOnly.startsWith(':')) return `/documents${pathOnly}`;
+    return pathOnly.startsWith('/') ? `/documents${pathOnly}` : `/documents/${pathOnly}`;
   }
 
   private async requestFirestore(
@@ -1202,6 +1183,18 @@ export class FirestoreStorageAdapter implements StorageAdapter {
     }
 
     if (res.status === 403) {
+      const sanitizedMethod = (init.method || 'GET').toUpperCase();
+      const sanitizedPath = this.sanitizeFirestorePathForLog(pathAndQuery);
+      console.error(
+        '[NEXUS Firestore 403]',
+        JSON.stringify({
+          method: sanitizedMethod,
+          path: sanitizedPath,
+          project: this.config.projectId,
+          database: this.config.databaseId,
+        })
+      );
+
       let firestoreReason = '';
       try {
         const rawErr = await res.text();
@@ -1217,12 +1210,16 @@ export class FirestoreStorageAdapter implements StorageAdapter {
         // Ignore unparseable error body
       }
       const callerDetail = this.verifiedCallerEmail
-        ? ` Verified caller "${this.verifiedCallerEmail}" is not authorized by Firestore rules for database "${this.config.databaseId}".`
-        : '';
+        ? ` Verified caller "${this.verifiedCallerEmail}" is not authorized by Firestore rules for database "${this.config.databaseId}" on ${sanitizedMethod} ${sanitizedPath}.`
+        : ` Request ${sanitizedMethod} ${sanitizedPath} was denied for database "${this.config.databaseId}".`;
+      const claimNote =
+        this.lastClaimDiagnostic && !this.lastClaimDiagnostic.allMatch
+          ? ` Claim mismatch: ${this.lastClaimDiagnostic.mismatches.join('; ')}.`
+          : '';
       throw new FirestoreAdapterAuthError(
         403,
         'FIRESTORE_PERMISSION_DENIED',
-        `Caller lacks administrator permission in Cloud Firestore security rules for NEXUS operations.${callerDetail}${firestoreReason}`
+        `Caller lacks administrator permission in Cloud Firestore security rules for NEXUS operations.${callerDetail}${claimNote}${firestoreReason}`
       );
     }
 

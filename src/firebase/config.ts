@@ -36,10 +36,19 @@ export const firebaseMetadata = {
 };
 
 export async function runLiveFirebaseClientDiagnostic(): Promise<FirestoreReadinessReport> {
+  let currentIdToken: string | null = null;
+  if (auth.currentUser) {
+    try {
+      currentIdToken = await auth.currentUser.getIdToken();
+    } catch {
+      currentIdToken = null;
+    }
+  }
   return runReadOnlyFirestoreDiagnostic({
     projectId: firebaseMetadata.projectId,
     databaseId: firebaseMetadata.firestoreDatabaseId,
     currentUser: auth.currentUser,
+    idToken: currentIdToken,
     adapter: {
       getDocFromServer: async (collectionName: string, docId: string) => {
         const snap = await getDocFromServer(doc(db, collectionName, docId));

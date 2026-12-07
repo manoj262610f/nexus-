@@ -708,6 +708,26 @@ export interface DashboardSummary {
   enterprise?: EnterpriseSnapshot;
 }
 
+export type AiConnectionStatus =
+  | 'CONNECTED'
+  | 'SIMULATED AI CONNECTED'
+  | 'NOT CONNECTED'
+  | 'ERROR';
+
+export interface AiDiagnosticsReport {
+  provider: string;
+  connectionState: AiConnectionStatus;
+  status: 'CONNECTED' | 'SIMULATED_CONNECTED' | 'NOT_CONFIGURED' | 'ERROR';
+  modelConfigured: string;
+  apiKeyConfigured: boolean;
+  lastSuccessfulHealthCheck: string | null;
+  lastConnectionError: string | null;
+  operatingMode: OperatingMode;
+  checkedAt: string;
+  endpointVerified: boolean;
+  detail: string;
+}
+
 export interface HealthCheckReport {
   overallStatus: 'HEALTHY' | 'DEGRADED' | 'NOT_CONFIGURED';
   checkedAt: string;
@@ -728,10 +748,11 @@ export interface HealthCheckReport {
     detail: string;
   };
   gemini: {
-    status: 'CONFIGURED' | 'NOT_CONFIGURED' | 'ERROR';
+    status: 'CONFIGURED' | 'SIMULATED_CONNECTED' | 'NOT_CONFIGURED' | 'ERROR';
     model: string;
     detail: string;
   };
+  aiDiagnostics?: AiDiagnosticsReport;
   frontend: {
     status: 'HEALTHY';
     detail: string;

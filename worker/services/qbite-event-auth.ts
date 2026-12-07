@@ -1,3 +1,7 @@
+export {
+  diagnoseFirebaseIdTokenClaims,
+  type FirebaseIdTokenClaimDiagnostic,
+} from '../../src/firebase/tokenClaimsDiagnostic';
 import type { QBiteEventAuthMethod } from '../../src/types/nexus';
 import type { WorkerEnv } from '../types/env';
 

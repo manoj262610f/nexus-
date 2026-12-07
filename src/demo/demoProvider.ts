@@ -1,5 +1,6 @@
 import type {
   AITriageResult,
+  AiDiagnosticsReport,
   ApprovalRecord,
   AuditLogRecord,
   CopilotResponse,
@@ -90,9 +91,24 @@ export const demoProvider = {
     const s = demoStore.getState();
     const services = buildDemoVirtualServices(s);
     const healthScore = computeOverallHealthScore(services);
+    const checkedAt = new Date().toISOString();
+    const aiDiagnostics: AiDiagnosticsReport = {
+      provider: 'NEXUS Local Demo Engine (Simulated)',
+      connectionState: 'SIMULATED AI CONNECTED',
+      status: 'SIMULATED_CONNECTED',
+      modelConfigured: 'simulated-demo-analyzer',
+      apiKeyConfigured: false,
+      lastSuccessfulHealthCheck: checkedAt,
+      lastConnectionError: null,
+      operatingMode: 'DEMO',
+      checkedAt,
+      endpointVerified: true,
+      detail:
+        'SIMULATED AI CONNECTED — Local deterministic investigation, triage, RCA & Copilot engines active (no external API calls).',
+    };
     return {
       overallStatus: healthScore >= 85 ? 'HEALTHY' : 'DEGRADED',
-      checkedAt: new Date().toISOString(),
+      checkedAt,
       environment: 'DEMO SANDBOX (OFFLINE LOCAL ENGINE)',
       workerRuntime: {
         status: 'PREVIEW_ADAPTER',
@@ -110,15 +126,48 @@ export const demoProvider = {
         detail: `Persisting ${s.incidents.length} incidents, ${s.auditLogs.length} audit logs, and 9 virtual QBite services locally.`,
       },
       gemini: {
-        status: 'NOT_CONFIGURED',
-        model: 'simulated-demo-analyzer (no external Gemini API call)',
-        detail: 'Simulated Intelligence Engine active. External Gemini API is disconnected in Demo Mode.',
+        status: 'SIMULATED_CONNECTED',
+        model: 'simulated-demo-analyzer (local deterministic engine)',
+        detail: aiDiagnostics.detail,
       },
+      aiDiagnostics,
       frontend: {
         status: 'HEALTHY',
         detail: `NEXUS AI interactive Demo Sandbox active (${services.length} QBite services · health ${healthScore}%).`,
       },
       recentSystemEvents: s.systemEvents.slice(0, 10),
+    };
+  },
+
+  probeAiHealth: async (): Promise<{
+    aiDiagnostics: AiDiagnosticsReport;
+    gemini: HealthCheckReport['gemini'];
+  }> => {
+    const s = demoStore.getState();
+    const checkedAt = new Date().toISOString();
+    const sampleReady = s.incidents.length >= 0 && s.runbooks.length > 0;
+    const aiDiagnostics: AiDiagnosticsReport = {
+      provider: 'NEXUS Local Demo Engine (Simulated)',
+      connectionState: sampleReady ? 'SIMULATED AI CONNECTED' : 'ERROR',
+      status: sampleReady ? 'SIMULATED_CONNECTED' : 'ERROR',
+      modelConfigured: 'simulated-demo-analyzer',
+      apiKeyConfigured: false,
+      lastSuccessfulHealthCheck: sampleReady ? checkedAt : null,
+      lastConnectionError: sampleReady ? null : 'Demo simulation seed state is unavailable.',
+      operatingMode: 'DEMO',
+      checkedAt,
+      endpointVerified: sampleReady,
+      detail: sampleReady
+        ? 'SIMULATED AI CONNECTED — Local Demo investigation, triage, RCA & Copilot engines verified healthy.'
+        : 'Local Demo intelligence engine check failed: missing runbook seed state.',
+    };
+    return {
+      aiDiagnostics,
+      gemini: {
+        status: sampleReady ? 'SIMULATED_CONNECTED' : 'ERROR',
+        model: 'simulated-demo-analyzer (local deterministic engine)',
+        detail: aiDiagnostics.detail,
+      },
     };
   },
 

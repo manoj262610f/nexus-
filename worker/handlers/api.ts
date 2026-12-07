@@ -37,8 +37,10 @@ import {
 import { runCopilotQuestion } from '../services/copilot';
 import {
   buildSymptomCauseLinksFromReport,
+  checkGeminiProviderHealth,
   ensureCompleteInvestigationRecord,
   GeminiInvestigationError,
+  isGeminiApiKeyConfigured,
   runGeminiInvestigation,
 } from '../services/gemini';
 import {
@@ -96,11 +98,60 @@ async function appendAudit(
   return entry;
 }
 
-export async function handleHealth(storage: StorageAdapter, env: WorkerEnv, runtimeLabel: string): Promise<Response> {
+export async function handleAiHealth(env: WorkerEnv, request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const forceRefresh =
+    request.method.toUpperCase() === 'POST' ||
+    url.searchParams.get('refresh') === '1' ||
+    url.searchParams.get('probe') === 'ai';
+
+  const aiDiagnostics = await checkGeminiProviderHealth({
+    apiKey: env.GEMINI_API_KEY,
+    modelName: env.GEMINI_MODEL || 'gemini-4-hydrogen',
+    operatingMode: 'LIVE',
+    forceRefresh,
+  });
+
+  const geminiStatus: HealthCheckReport['gemini']['status'] =
+    aiDiagnostics.status === 'CONNECTED'
+      ? 'CONFIGURED'
+      : aiDiagnostics.status === 'SIMULATED_CONNECTED'
+        ? 'SIMULATED_CONNECTED'
+        : aiDiagnostics.status === 'ERROR'
+          ? 'ERROR'
+          : 'NOT_CONFIGURED';
+
+  return jsonResponse({
+    aiDiagnostics,
+    gemini: {
+      status: geminiStatus,
+      model: aiDiagnostics.modelConfigured,
+      detail: aiDiagnostics.detail,
+    },
+  });
+}
+
+export async function handleHealth(
+  storage: StorageAdapter,
+  env: WorkerEnv,
+  runtimeLabel: string,
+  request?: Request
+): Promise<Response> {
   const checkedAt = new Date().toISOString();
-  const dbCheck = await storage.checkConnectivity();
-  const geminiKey = env.GEMINI_API_KEY?.trim();
-  const geminiConfigured = Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY');
+  const url = request ? new URL(request.url) : null;
+  const forceAiRefresh = url
+    ? url.searchParams.get('probe') === 'ai' || url.searchParams.get('refresh') === '1'
+    : false;
+
+  const [dbCheck, aiDiagnostics] = await Promise.all([
+    storage.checkConnectivity(),
+    checkGeminiProviderHealth({
+      apiKey: env.GEMINI_API_KEY,
+      modelName: env.GEMINI_MODEL || 'gemini-4-hydrogen',
+      operatingMode: 'LIVE',
+      forceRefresh: forceAiRefresh,
+    }),
+  ]);
 
   let recentSystemEvents: Awaited<ReturnType<StorageAdapter['listSystemEvents']>> = [];
   if (storage.mode === 'DEMO_ADAPTER' || dbCheck.ok) {
@@ -125,12 +176,19 @@ export async function handleHealth(storage: StorageAdapter, env: WorkerEnv, runt
           : 'ERROR'
       : 'DEMO_ADAPTER';
 
-  const geminiStatus: HealthCheckReport['gemini']['status'] = geminiConfigured ? 'CONFIGURED' : 'NOT_CONFIGURED';
+  const geminiStatus: HealthCheckReport['gemini']['status'] =
+    aiDiagnostics.status === 'CONNECTED'
+      ? 'CONFIGURED'
+      : aiDiagnostics.status === 'SIMULATED_CONNECTED'
+        ? 'SIMULATED_CONNECTED'
+        : aiDiagnostics.status === 'ERROR'
+          ? 'ERROR'
+          : 'NOT_CONFIGURED';
 
   const overallStatus: HealthCheckReport['overallStatus'] =
-    databaseStatus === 'ERROR'
+    databaseStatus === 'ERROR' || aiDiagnostics.status === 'ERROR'
       ? 'DEGRADED'
-      : databaseStatus === 'NOT_CONFIGURED' || !geminiConfigured
+      : databaseStatus === 'NOT_CONFIGURED' || aiDiagnostics.status === 'NOT_CONFIGURED'
         ? 'NOT_CONFIGURED'
         : 'HEALTHY';
 
@@ -161,11 +219,10 @@ export async function handleHealth(storage: StorageAdapter, env: WorkerEnv, runt
     },
     gemini: {
       status: geminiStatus,
-      model: env.GEMINI_MODEL || 'gemini-4-hydrogen',
-      detail: geminiConfigured
-        ? `Server-side Gemini API key configured (${env.GEMINI_MODEL || 'gemini-4-hydrogen'}).`
-        : 'GEMINI_API_KEY is not configured on the server; deterministic demo analysis is active.',
+      model: aiDiagnostics.modelConfigured,
+      detail: aiDiagnostics.detail,
     },
+    aiDiagnostics,
     frontend: {
       status: 'HEALTHY',
       detail: 'Single-page React application reachable and serving API responses.',
@@ -782,8 +839,7 @@ export async function handleDashboardSummary(storage: StorageAdapter, env: Worke
     };
   });
 
-  const geminiKey = env.GEMINI_API_KEY?.trim();
-  const geminiConfigured = Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY');
+  const geminiConfigured = isGeminiApiKeyConfigured(env.GEMINI_API_KEY);
 
   const enterprise = computeEnterpriseSnapshot({
     environmentMode,

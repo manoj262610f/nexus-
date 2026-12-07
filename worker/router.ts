@@ -1,5 +1,6 @@
 import {
   handleAddNote,
+  handleAiHealth,
   handleAnalytics,
   handleAnalyticsCsv,
   handleApproveOrReject,
@@ -72,7 +73,11 @@ export async function handleApiRequest(
 
   try {
     if (method === 'GET' && path === '/api/v1/health') {
-      return await handleHealth(storage, env, runtimeLabel);
+      return await handleHealth(storage, env, runtimeLabel, request);
+    }
+
+    if ((method === 'GET' || method === 'POST') && path === '/api/v1/ai/health') {
+      return await handleAiHealth(env, request);
     }
 
     if (path === '/api/v1/qbite/events') {

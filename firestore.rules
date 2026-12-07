@@ -45,18 +45,11 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isSignedIn() && (
-        (request.auth.token.email is string && (
-          request.auth.token.email == 'manojreddy8022@gmail.com' ||
-          request.auth.token.email == 'ManojReddy8022@gmail.com' ||
-          request.auth.token.email == 'MANOJREDDY8022@GMAIL.COM'
-        )) ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isVerifiedUser() && request.auth.token.email == 'manojreddy8022@gmail.com';
     }
 
     function isAdmin() {
-      return isBootstrappedAdmin() || exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+      return isBootstrappedAdmin() || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
 
     // 3. Entity Validation Blueprints (Zero resource/diff usage inside validators)

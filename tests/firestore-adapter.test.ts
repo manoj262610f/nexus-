@@ -11,6 +11,7 @@ import {
 import {
   clearQBiteEventJwksCacheForTests,
   computeQBiteHmacSignature,
+  diagnoseFirebaseIdTokenClaims,
 } from '../worker/services/qbite-event-auth';
 import type { WorkerEnv } from '../worker/types/env';
 
@@ -1179,6 +1180,186 @@ test('Cloud Firestore-Only Persistence & Security Suite', async (t) => {
       const ingestNoSaJson = (await ingestNoSaRes.json()) as { error?: { code?: string } };
       assert.equal(ingestNoSaJson.error?.code, 'FIRESTORE_SERVICE_AUTH_REQUIRED');
     } finally {
+      restore();
+      clearQBiteEventJwksCacheForTests();
+      clearNexusFirestoreTokenCacheForTests();
+    }
+  });
+
+  await t.test('10. Token claim diagnostic verifies iss/aud/email/email_verified and 403 logs output only sanitized request details', async () => {
+    clearQBiteEventJwksCacheForTests();
+    clearNexusFirestoreTokenCacheForTests();
+    const { privateKey, publicJwk } = await generateRsaPairWithPkcs8Pem('kid-fs-diag');
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    const adminJwt = await signFirebaseJwt(privateKey, 'kid-fs-diag', makeFirebaseClaims({ exp: nowSec + 3600 }));
+    const wrongProjectJwt = await signFirebaseJwt(
+      privateKey,
+      'kid-fs-diag',
+      makeFirebaseClaims({
+        iss: 'https://securetoken.google.com/other-project',
+        aud: 'other-project',
+      })
+    );
+    const nonAdminJwt = await signFirebaseJwt(
+      privateKey,
+      'kid-fs-diag',
+      makeFirebaseClaims({ sub: 'student-diag-1', email: 'student@svce.ac.in' })
+    );
+    const unverifiedJwt = await signFirebaseJwt(
+      privateKey,
+      'kid-fs-diag',
+      makeFirebaseClaims({ email_verified: false })
+    );
+    const expiredJwt = await signFirebaseJwt(
+      privateKey,
+      'kid-fs-diag',
+      makeFirebaseClaims({ exp: nowSec - 120 })
+    );
+
+    const okDiag = diagnoseFirebaseIdTokenClaims(adminJwt, {
+      expectedProjectId: NEXUS_PROJECT_ID,
+      expectedAdminEmail: 'manojreddy8022@gmail.com',
+      nowSec,
+    });
+    assert.equal(okDiag.allMatch, true);
+    assert.equal(okDiag.issMatchesProject, true);
+    assert.equal(okDiag.audMatchesProject, true);
+    assert.equal(okDiag.emailMatchesAdmin, true);
+    assert.equal(okDiag.emailVerified, true);
+    assert.equal(okDiag.notExpired, true);
+    assert.deepEqual(okDiag.mismatches, []);
+
+    const badProjectDiag = diagnoseFirebaseIdTokenClaims(wrongProjectJwt, {
+      expectedProjectId: NEXUS_PROJECT_ID,
+      expectedAdminEmail: 'manojreddy8022@gmail.com',
+      nowSec,
+    });
+    assert.equal(badProjectDiag.allMatch, false);
+    assert.equal(badProjectDiag.issMatchesProject, false);
+    assert.equal(badProjectDiag.audMatchesProject, false);
+
+    const nonAdminDiag = diagnoseFirebaseIdTokenClaims(nonAdminJwt, {
+      expectedProjectId: NEXUS_PROJECT_ID,
+      expectedAdminEmail: 'manojreddy8022@gmail.com',
+      nowSec,
+    });
+    assert.equal(nonAdminDiag.allMatch, false);
+    assert.equal(nonAdminDiag.emailMatchesAdmin, false);
+
+    const unverifiedDiag = diagnoseFirebaseIdTokenClaims(unverifiedJwt, {
+      expectedProjectId: NEXUS_PROJECT_ID,
+      expectedAdminEmail: 'manojreddy8022@gmail.com',
+      nowSec,
+    });
+    assert.equal(unverifiedDiag.allMatch, false);
+    assert.equal(unverifiedDiag.emailVerified, false);
+
+    const expiredDiag = diagnoseFirebaseIdTokenClaims(expiredJwt, {
+      expectedProjectId: NEXUS_PROJECT_ID,
+      expectedAdminEmail: 'manojreddy8022@gmail.com',
+      nowSec,
+    });
+    assert.equal(expiredDiag.allMatch, false);
+    assert.equal(expiredDiag.notExpired, false);
+
+    const mock = new InMemoryFirestoreRestMock(adminJwt, 'unused-sa-token', publicJwk);
+    const restore = mock.install();
+    const originalConsoleError = console.error;
+    const capturedLogs: string[] = [];
+    console.error = (...args: unknown[]) => {
+      capturedLogs.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
+    };
+
+    const env: WorkerEnv = {
+      ENVIRONMENT: 'production',
+      STORAGE_MODE: 'firestore',
+      NEXUS_FIREBASE_PROJECT_ID: NEXUS_PROJECT_ID,
+      NEXUS_FIREBASE_DATABASE_ID: NEXUS_DATABASE_ID,
+      NEXUS_ADMIN_EMAILS: 'manojreddy8022@gmail.com',
+    };
+
+    try {
+      // Non-admin caller receives 403 and emits sanitized log with ONLY method, path, project, database
+      const deniedRes = await workerEntry.fetch(
+        new Request('https://nexus.manojreddy8022.workers.dev/api/v1/incidents', {
+          headers: { Authorization: `Bearer ${nonAdminJwt}` },
+        }),
+        env
+      );
+      assert.equal(deniedRes.status, 403);
+      assert.ok(capturedLogs.length >= 1);
+
+      const logLine = capturedLogs.find((l) => l.includes('[NEXUS Firestore 403]'));
+      assert.ok(logLine, 'Expected [NEXUS Firestore 403] sanitized console error log');
+      assert.ok(!logLine.includes(nonAdminJwt), 'Sanitized 403 log must never contain raw ID token');
+      assert.ok(!logLine.includes('Authorization'), 'Sanitized 403 log must never contain Authorization header');
+      assert.ok(!logLine.includes('pageSize='), 'Sanitized 403 log must strip query string');
+
+      const jsonMatch = logLine.match(/\{.*\}/);
+      assert.ok(jsonMatch, 'Expected JSON details in [NEXUS Firestore 403] log');
+      const parsedLog = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+      assert.deepEqual(Object.keys(parsedLog).sort(), ['database', 'method', 'path', 'project']);
+      assert.equal(parsedLog.method, 'GET');
+      assert.equal(parsedLog.project, NEXUS_PROJECT_ID);
+      assert.equal(parsedLog.database, NEXUS_DATABASE_ID);
+      assert.ok(
+        parsedLog.path === '/documents/nexus_state/default' || parsedLog.path === '/documents/nexus_runbooks'
+      );
+
+      // Authorized bootstrap admin initializes nexus_state/default, nexus_runbooks, writes incident & audit log
+      const createRes = await workerEntry.fetch(
+        new Request('https://nexus.manojreddy8022.workers.dev/api/v1/incidents', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminJwt}` },
+          body: JSON.stringify({
+            title: 'Admin runtime check incident',
+            description: 'Verify permitted write and audit event creation on named database',
+            category: 'APPLICATION',
+            severity: 'MEDIUM',
+            affectedApplication: 'QBite – SVCE Smart Cafe',
+            affectedService: 'order-api',
+            environment: 'production',
+            source: 'Diagnostic Check',
+            reporter: 'manojreddy8022@gmail.com',
+          }),
+        }),
+        env
+      );
+      assert.equal(createRes.status, 201);
+      const createJson = (await createRes.json()) as { incident: { id: string } };
+      assert.ok(createJson.incident.id);
+
+      const listRes = await workerEntry.fetch(
+        new Request('https://nexus.manojreddy8022.workers.dev/api/v1/incidents', {
+          headers: { Authorization: `Bearer ${adminJwt}` },
+        }),
+        env
+      );
+      assert.equal(listRes.status, 200);
+      const listJson = (await listRes.json()) as { incidents: { id: string }[] };
+      assert.ok(listJson.incidents.some((inc) => inc.id === createJson.incident.id));
+
+      const auditRes = await workerEntry.fetch(
+        new Request('https://nexus.manojreddy8022.workers.dev/api/v1/audit', {
+          headers: { Authorization: `Bearer ${adminJwt}` },
+        }),
+        env
+      );
+      assert.equal(auditRes.status, 200);
+      const auditJson = (await auditRes.json()) as { auditLogs: { incidentId: string | null }[] };
+      assert.ok(auditJson.auditLogs.some((a) => a.incidentId === createJson.incident.id));
+
+      // Verify zero service-account escalation occurred during interactive requests
+      assert.equal(mock.oauthTokenRequests, 0);
+      // Verify every Firestore REST URL targeted ONLY the exact intended named database
+      assert.ok(
+        mock.seenUrls
+          .filter((u) => u.includes('firestore.googleapis.com'))
+          .every((u) => u.includes(`/databases/${NEXUS_DATABASE_ID}/`) && !u.includes('/(default)/'))
+      );
+    } finally {
+      console.error = originalConsoleError;
       restore();
       clearQBiteEventJwksCacheForTests();
       clearNexusFirestoreTokenCacheForTests();

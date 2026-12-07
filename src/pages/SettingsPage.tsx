@@ -1,17 +1,19 @@
 import { Activity, Cloud, LogIn, LogOut, Play, PlugZap, RotateCcw, ShieldCheck, UserCheck } from 'lucide-react';
 import { useState } from 'react';
+import { AiDiagnosticsPanel, resolveEffectiveAiDiagnostics } from '../components/AiDiagnosticsPanel';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { useOperatingMode } from '../context/OperatingModeContext';
 import { formatFirebaseAuthError } from '../firebase/authError';
 import { useFirebase } from '../firebase/FirebaseProvider';
 import { nexusApi } from '../services/api';
-import type { HealthCheckReport } from '../types/nexus';
+import type { AiDiagnosticsReport, HealthCheckReport } from '../types/nexus';
 import type { NavTab } from '../types/nav';
 
 interface SettingsPageProps {
   operatorName: string;
   onChangeOperator: (name: string) => void;
   health: HealthCheckReport | null;
+  onAiDiagnosticsUpdated?: (aiDiagnostics: AiDiagnosticsReport, gemini: HealthCheckReport['gemini']) => void;
   onNavigate: (tab: NavTab) => void;
   onLaunchMissionMode: (incidentId: string) => void;
   onDemoResetComplete: () => void;
@@ -28,12 +30,14 @@ export function SettingsPage({
   operatorName,
   onChangeOperator,
   health,
+  onAiDiagnosticsUpdated,
   onNavigate,
   onLaunchMissionMode,
   onDemoResetComplete,
   onToast,
 }: SettingsPageProps) {
   const { isDemoMode, mode, setMode } = useOperatingMode();
+  const aiDiag = resolveEffectiveAiDiagnostics(health, isDemoMode);
   const {
     user,
     diagnosticUser,
@@ -147,17 +151,33 @@ export function SettingsPage({
           </div>
           <div className="rounded-lg border border-slate-800 bg-[#070B14] p-4 space-y-1.5">
             <span className="text-slate-400">AI Intelligence Engine</span>
-            <p className="font-mono text-sm text-white">{health?.gemini.model || 'simulated-demo-analyzer'}</p>
+            <p className="font-mono text-sm text-white">{aiDiag.modelConfigured}</p>
             <p className="text-slate-400">
               Status:{' '}
-              <span className={health?.gemini.status === 'CONFIGURED' ? 'text-emerald-400' : 'text-amber-400'}>
-                {health?.gemini.status || 'NOT_CONFIGURED'}
+              <span
+                className={
+                  aiDiag.connectionState === 'CONNECTED'
+                    ? 'text-emerald-400 font-semibold'
+                    : aiDiag.connectionState === 'SIMULATED AI CONNECTED'
+                      ? 'text-cyan-400 font-semibold'
+                      : aiDiag.connectionState === 'ERROR'
+                        ? 'text-rose-400 font-semibold'
+                        : 'text-amber-400 font-semibold'
+                }
+              >
+                {aiDiag.connectionState}
               </span>{' '}
-              — {isDemoMode ? 'Simulated local engine.' : 'Key stays strictly server-side.'}
+              — {isDemoMode ? 'Local deterministic simulation.' : 'Keys stay strictly server-side.'}
             </p>
           </div>
         </div>
       </div>
+
+      <AiDiagnosticsPanel
+        health={health}
+        onDiagnosticsUpdated={onAiDiagnosticsUpdated}
+        onToast={onToast}
+      />
 
       {/* Firebase Auth & Firestore Cloud Sync */}
       <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-5 space-y-4">
@@ -362,6 +382,21 @@ export function SettingsPage({
                 </span>
               </div>
               <p className="text-slate-300">{readinessReport.summary}</p>
+              {readinessReport.tokenClaims && (
+                <p
+                  className={`font-mono text-[11px] ${
+                    readinessReport.tokenClaims.allMatch ? 'text-emerald-300' : 'text-amber-300'
+                  }`}
+                >
+                  ID Token Claims: iss={readinessReport.tokenClaims.issMatchesProject ? 'OK' : 'MISMATCH'} · aud=
+                  {readinessReport.tokenClaims.audMatchesProject ? 'OK' : 'MISMATCH'} · adminEmail=
+                  {readinessReport.tokenClaims.emailMatchesAdmin ? 'OK' : 'MISMATCH'} · email_verified=
+                  {String(readinessReport.tokenClaims.emailVerified)}
+                  {readinessReport.tokenClaims.mismatches.length > 0
+                    ? ` (${readinessReport.tokenClaims.mismatches.join('; ')})`
+                    : ''}
+                </p>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {readinessReport.probes.map((probe) => (
                   <div key={probe.id} className="rounded border border-slate-800 bg-[#0B1220] p-2.5 space-y-1">

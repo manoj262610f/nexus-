@@ -107,18 +107,6 @@ export async function syncOperatorProfile(user: User): Promise<CloudUserProfile>
           updatedAt: serverTimestamp(),
         });
       }
-
-      if (email.toLowerCase() === 'manojreddy8022@gmail.com') {
-        const adminRef = doc(db, 'admins', user.uid);
-        const adminSnap = await getDoc(adminRef);
-        if (!adminSnap.exists()) {
-          await setDoc(adminRef, {
-            uid: user.uid,
-            email,
-            grantedAt: serverTimestamp(),
-          });
-        }
-      }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, privatePath);
     }

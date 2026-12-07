@@ -223,7 +223,10 @@ test('NEXUS AI Complete Offline Demo Simulation & QBite 9-Service Sandbox Suite'
     assert.equal(integSwitch.activeMode, 'SIMULATION');
 
     const health = await demoProvider.getHealth();
-    assert.equal(health.gemini.status, 'NOT_CONFIGURED');
+    assert.equal(health.gemini.status, 'SIMULATED_CONNECTED');
+    assert.equal(health.aiDiagnostics?.connectionState, 'SIMULATED AI CONNECTED');
+    assert.equal(health.aiDiagnostics?.apiKeyConfigured, false);
+    assert.equal(health.aiDiagnostics?.operatingMode, 'DEMO');
     assert.equal(health.database.status, 'DEMO_ADAPTER');
   });
 

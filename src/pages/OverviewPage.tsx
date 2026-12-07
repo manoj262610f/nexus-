@@ -29,9 +29,11 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { AiDiagnosticsPanel, resolveEffectiveAiDiagnostics } from '../components/AiDiagnosticsPanel';
 import { useOperatingMode } from '../context/OperatingModeContext';
 import type { NavNavigateOptions, NavTab } from '../types/nav';
 import type {
+  AiDiagnosticsReport,
   AuditLogRecord,
   DashboardSummary,
   HealthCheckReport,
@@ -63,6 +65,8 @@ interface OverviewPageProps {
   loading: boolean;
   onNavigate: (tab: NavTab, incidentId?: string, options?: NavNavigateOptions) => void;
   onLaunchMissionMode: (incidentId: string) => void;
+  onAiDiagnosticsUpdated?: (aiDiagnostics: AiDiagnosticsReport, gemini: HealthCheckReport['gemini']) => void;
+  onToast?: (type: 'success' | 'error' | 'info' | 'warning', title: string, detail?: string) => void;
 }
 
 const SEVERITY_COLORS: Record<string, string> = {
@@ -81,9 +85,13 @@ export function OverviewPage({
   loading,
   onNavigate,
   onLaunchMissionMode,
+  onAiDiagnosticsUpdated,
+  onToast,
 }: OverviewPageProps) {
   const { isDemoMode } = useOperatingMode();
-  if (loading || !summary) {
+  const aiDiag = resolveEffectiveAiDiagnostics(health, isDemoMode);
+
+  if (loading) {
     return (
       <div className="space-y-6 animate-pulse">
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -94,6 +102,34 @@ export function OverviewPage({
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="h-72 lg:col-span-2 rounded-xl border border-slate-800 bg-[#0B1220]" />
           <div className="h-72 rounded-xl border border-slate-800 bg-[#0B1220]" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!summary) {
+    return (
+      <div className="space-y-5">
+        <AiDiagnosticsPanel
+          health={health}
+          onDiagnosticsUpdated={onAiDiagnosticsUpdated}
+          onToast={onToast}
+        />
+        <div className="rounded-xl border border-slate-800 bg-[#0B1220] p-6 text-xs text-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <p className="text-sm font-semibold text-white">Cloud Firestore Telemetry Pending Authentication</p>
+            <p className="text-slate-400">
+              AI provider health is monitored independently above. Sign in with your authorized operator Google account
+              above to load live incident telemetry, or open System Health for full infrastructure diagnostics.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('health')}
+            className="px-3.5 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:border-cyan-500/40 text-cyan-300 font-medium shrink-0"
+          >
+            Open System Health
+          </button>
         </div>
       </div>
     );
@@ -870,8 +906,18 @@ export function OverviewPage({
             <span className="inline-flex items-center gap-1">
               <Clock className="w-3 h-3" />
               AI Status:{' '}
-              <span className={summary.geminiConfigured ? 'text-emerald-400' : 'text-amber-400'}>
-                {summary.geminiConfigured ? 'Gemini Configured' : 'Demo Analyzer'}
+              <span
+                className={
+                  aiDiag.connectionState === 'CONNECTED'
+                    ? 'text-emerald-400'
+                    : aiDiag.connectionState === 'SIMULATED AI CONNECTED'
+                      ? 'text-cyan-400'
+                      : aiDiag.connectionState === 'ERROR'
+                        ? 'text-rose-400'
+                        : 'text-amber-400'
+                }
+              >
+                {aiDiag.connectionState}
               </span>
             </span>
             <button type="button" onClick={() => onNavigate('health')} className="text-cyan-400 hover:text-cyan-300">
@@ -921,6 +967,13 @@ export function OverviewPage({
           )}
         </div>
       </div>
+
+      <AiDiagnosticsPanel
+        health={health}
+        onDiagnosticsUpdated={onAiDiagnosticsUpdated}
+        onToast={onToast}
+        compact
+      />
     </div>
   );
 }

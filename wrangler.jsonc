@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "nexus-ai-incident-intelligence",
+  "account_id": "ac65e39d262d96e56e86f247d980ea6a",
   "main": "worker/index.ts",
   "compatibility_date": "2025-03-01",
   "assets": {

@@ -1,3 +1,4 @@
+import { handleAiHealth } from './handlers/api';
 import { errorResponse } from './middleware/validation';
 import { handleApiRequest } from './router';
 import {
@@ -89,6 +90,11 @@ export default {
             ...cors.headers,
           },
         });
+      }
+
+      if (path === '/api/v1/ai/health' && (request.method.toUpperCase() === 'GET' || request.method.toUpperCase() === 'POST')) {
+        const aiRes = await handleAiHealth(env, request);
+        return cors ? attachCorsHeaders(aiRes, cors.headers) : aiRes;
       }
 
       const firestoreConfig = resolveNexusFirestoreConfig(env);
