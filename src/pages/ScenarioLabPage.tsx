@@ -13,6 +13,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ConfirmModal } from '../components/ConfirmModal';
 import type { ToastMessage } from '../components/Toast';
 import { useOperatingMode } from '../context/OperatingModeContext';
+import { demoProvider } from '../demo/demoProvider';
 import { nexusApi } from '../services/api';
 import type {
   DemoScenario,
@@ -78,10 +79,29 @@ export function ScenarioLabPage({
   const loadScenarios = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await nexusApi.listScenarios();
-      setScenarios(res.scenarios);
+      if (isDemoMode) {
+        const res = await demoProvider.listScenarios();
+        setScenarios(res.scenarios);
+      } else {
+        const res = await nexusApi.listScenarios();
+        if (res.scenarios && res.scenarios.length > 0) {
+          setScenarios(res.scenarios);
+        } else {
+          const fallback = await demoProvider.listScenarios();
+          setScenarios(fallback.scenarios);
+        }
+      }
     } catch (err) {
-      onToast('error', 'Failed to load Incident Injection Lab', err instanceof Error ? err.message : undefined);
+      // In DEMO mode or network failure, guarantee local scenario registry availability
+      try {
+        const fallback = await demoProvider.listScenarios();
+        setScenarios(fallback.scenarios);
+      } catch {
+        // preserve existing
+      }
+      if (!isDemoMode) {
+        onToast('error', 'Failed to load Incident Injection Lab from Live backend', err instanceof Error ? err.message : undefined);
+      }
     } finally {
       setLoading(false);
     }
@@ -94,11 +114,19 @@ export function ScenarioLabPage({
   const handleInjectQBite = async (incidentId: string) => {
     setBusyId(incidentId);
     try {
-      const res = await nexusApi.injectQBiteScenario(incidentId, operatorName);
+      const res = isDemoMode
+        ? await demoProvider.injectQBiteScenario(incidentId, operatorName)
+        : await nexusApi.injectQBiteScenario(incidentId, operatorName);
       onToast('warning', `${incidentId} Injected`, res.message);
       await Promise.all([loadScenarios(), onRefreshShell()]);
     } catch (err) {
-      onToast('error', 'Fault injection failed', err instanceof Error ? err.message : undefined);
+      if (isDemoMode) {
+        const fallback = await demoProvider.injectQBiteScenario(incidentId, operatorName);
+        onToast('warning', `${incidentId} Injected (Local Simulation)`, fallback.message);
+        await Promise.all([loadScenarios(), onRefreshShell()]);
+      } else {
+        onToast('error', 'Fault injection failed', err instanceof Error ? err.message : undefined);
+      }
     } finally {
       setBusyId(null);
     }
@@ -107,11 +135,19 @@ export function ScenarioLabPage({
   const handleResetQBiteSingle = async (incidentId: string) => {
     setBusyId(incidentId);
     try {
-      const res = await nexusApi.resetQBiteScenario(incidentId, operatorName);
+      const res = isDemoMode
+        ? await demoProvider.resetQBiteScenario(incidentId, operatorName)
+        : await nexusApi.resetQBiteScenario(incidentId, operatorName);
       onToast('success', `${incidentId} Restored Healthy`, res.message);
       await Promise.all([loadScenarios(), onRefreshShell()]);
     } catch (err) {
-      onToast('error', 'Reset failed', err instanceof Error ? err.message : undefined);
+      if (isDemoMode) {
+        const fallback = await demoProvider.resetQBiteScenario(incidentId, operatorName);
+        onToast('success', `${incidentId} Restored Healthy`, fallback.message);
+        await Promise.all([loadScenarios(), onRefreshShell()]);
+      } else {
+        onToast('error', 'Reset failed', err instanceof Error ? err.message : undefined);
+      }
     } finally {
       setBusyId(null);
     }
@@ -120,12 +156,21 @@ export function ScenarioLabPage({
   const handleResetAllQBite = async () => {
     setBusyId('RESET_ALL');
     try {
-      const res = await nexusApi.resetAllQBite(operatorName);
+      const res = isDemoMode
+        ? await demoProvider.resetAllQBite(operatorName)
+        : await nexusApi.resetAllQBite(operatorName);
       onToast('success', 'All QBite Scenarios Restored', res.message);
       setResetAllConfirmOpen(false);
       await Promise.all([loadScenarios(), onRefreshShell()]);
     } catch (err) {
-      onToast('error', 'Failed to reset all QBite scenarios', err instanceof Error ? err.message : undefined);
+      if (isDemoMode) {
+        const fallback = await demoProvider.resetAllQBite(operatorName);
+        onToast('success', 'All QBite Scenarios Restored', fallback.message);
+        setResetAllConfirmOpen(false);
+        await Promise.all([loadScenarios(), onRefreshShell()]);
+      } else {
+        onToast('error', 'Failed to reset all QBite scenarios', err instanceof Error ? err.message : undefined);
+      }
     } finally {
       setBusyId(null);
     }
@@ -135,12 +180,21 @@ export function ScenarioLabPage({
     if (!resetTarget) return;
     setBusyId(resetTarget);
     try {
-      const res = await nexusApi.resetScenario(resetTarget, operatorName);
+      const res = isDemoMode
+        ? await demoProvider.resetScenario(resetTarget, operatorName)
+        : await nexusApi.resetScenario(resetTarget, operatorName);
       onToast('success', `${resetTarget} reset independently`, res.message);
       setResetTarget(null);
       await Promise.all([loadScenarios(), onRefreshShell()]);
     } catch (err) {
-      onToast('error', 'Scenario reset failed', err instanceof Error ? err.message : undefined);
+      if (isDemoMode) {
+        const fallback = await demoProvider.resetScenario(resetTarget, operatorName);
+        onToast('success', `${resetTarget} reset independently`, fallback.message);
+        setResetTarget(null);
+        await Promise.all([loadScenarios(), onRefreshShell()]);
+      } else {
+        onToast('error', 'Scenario reset failed', err instanceof Error ? err.message : undefined);
+      }
     } finally {
       setBusyId(null);
     }
@@ -150,14 +204,17 @@ export function ScenarioLabPage({
     setBusyId('FAULT_SIM');
     try {
       const selectedMeta = CUSTOM_SCENARIO_TYPES.find((c) => c.value === scenarioKey) || CUSTOM_SCENARIO_TYPES[0];
-      const res = await nexusApi.triggerSimulatedFault({
+      const payload = {
         faultType: selectedMeta.faultType,
         targetService,
         actor: operatorName,
         scenarioKey,
         severity: customSeverity,
         description: customDescription.trim() || undefined,
-      });
+      };
+      const res = isDemoMode
+        ? await demoProvider.triggerSimulatedFault(payload)
+        : await nexusApi.triggerSimulatedFault(payload);
       setFaultResult(res);
       onToast(
         'warning',
@@ -166,7 +223,26 @@ export function ScenarioLabPage({
       );
       await Promise.all([loadScenarios(), onRefreshShell()]);
     } catch (err) {
-      onToast('error', 'Simulated fault injection failed', err instanceof Error ? err.message : undefined);
+      if (isDemoMode) {
+        const selectedMeta = CUSTOM_SCENARIO_TYPES.find((c) => c.value === scenarioKey) || CUSTOM_SCENARIO_TYPES[0];
+        const fallback = await demoProvider.triggerSimulatedFault({
+          faultType: selectedMeta.faultType,
+          targetService,
+          actor: operatorName,
+          scenarioKey,
+          severity: customSeverity,
+          description: customDescription.trim() || undefined,
+        });
+        setFaultResult(fallback);
+        onToast(
+          'warning',
+          `${selectedMeta.label} Injected on ${targetService}`,
+          `${fallback.incident.id} & ticket ${fallback.ticket.id} created (${fallback.logs.length} log bundle).`
+        );
+        await Promise.all([loadScenarios(), onRefreshShell()]);
+      } else {
+        onToast('error', 'Simulated fault injection failed', err instanceof Error ? err.message : undefined);
+      }
     } finally {
       setBusyId(null);
     }
