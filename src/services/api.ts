@@ -65,15 +65,20 @@ export function resolveNexusApiUrl(path: string): string {
   return `${baseUrl}${path.startsWith('/') ? path : `/${path}`}`;
 }
 
-async function resolveCurrentUserIdToken(): Promise<string | null> {
-  if (!auth.currentUser) return null;
+async function resolveCurrentUserIdToken(forceRefresh = false): Promise<string | null> {
   try {
-    let idToken = await auth.currentUser.getIdToken();
-    if (idToken) {
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
+    if (!auth.currentUser) return null;
+    let idToken = await auth.currentUser.getIdToken(forceRefresh);
+    if (!forceRefresh && idToken) {
       const diag = diagnoseFirebaseIdTokenClaims(idToken, {
         expectedProjectId: firebaseMetadata.projectId,
       });
-      if (!diag.notExpired) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const expiresSoon = diag.exp === null || diag.exp <= nowSec + 60;
+      if (!diag.notExpired || expiresSoon) {
         idToken = await auth.currentUser.getIdToken(true);
       }
     }
@@ -81,6 +86,32 @@ async function resolveCurrentUserIdToken(): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+async function fetchWithFirebaseAuth(
+  targetUrl: string,
+  baseHeaders: Record<string, string>,
+  options?: RequestInit
+): Promise<Response> {
+  const idToken = await resolveCurrentUserIdToken(false);
+  const headers = idToken ? applyFirebaseAuthHeader(baseHeaders, idToken, targetUrl) : baseHeaders;
+  const res = await fetch(targetUrl, {
+    ...options,
+    headers,
+  });
+
+  if (res.status === 401 && auth.currentUser) {
+    const refreshedToken = await resolveCurrentUserIdToken(true);
+    if (refreshedToken && refreshedToken !== idToken) {
+      const retryHeaders = applyFirebaseAuthHeader(baseHeaders, refreshedToken, targetUrl);
+      return fetch(targetUrl, {
+        ...options,
+        headers: retryHeaders,
+      });
+    }
+  }
+
+  return res;
 }
 
 async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
@@ -93,22 +124,14 @@ async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
     );
   }
 
-  let mergedHeaders: Record<string, string> = {
+  const baseHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options?.headers as Record<string, string>) || {}),
   };
 
-  const idToken = await resolveCurrentUserIdToken();
-  if (idToken) {
-    mergedHeaders = applyFirebaseAuthHeader(mergedHeaders, idToken, targetUrl);
-  }
-
   let res: Response;
   try {
-    res = await fetch(targetUrl, {
-      ...options,
-      headers: mergedHeaders,
-    });
+    res = await fetchWithFirebaseAuth(targetUrl, baseHeaders, options);
   } catch (err) {
     throw new ApiError(
       err instanceof Error ? `Network error reaching API: ${err.message}` : 'Network error reaching API.',
@@ -149,14 +172,9 @@ async function requestText(url: string): Promise<string> {
       'DEMO_MODE_ISOLATED'
     );
   }
-  let headers: Record<string, string> = {};
-  const idToken = await resolveCurrentUserIdToken();
-  if (idToken) {
-    headers = applyFirebaseAuthHeader(headers, idToken, targetUrl);
-  }
   let res: Response;
   try {
-    res = await fetch(targetUrl, { headers });
+    res = await fetchWithFirebaseAuth(targetUrl, {});
   } catch (err) {
     throw new ApiError(
       err instanceof Error ? `Network error reaching API: ${err.message}` : 'Network error reaching API.',

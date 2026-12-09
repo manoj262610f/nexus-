@@ -3,6 +3,7 @@ import {
   BookOpen,
   Brain,
   CheckCircle2,
+  LogIn,
   Play,
   ShieldAlert,
   Sparkles,
@@ -11,6 +12,8 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useOperatingMode } from '../context/OperatingModeContext';
+import { formatFirebaseAuthError } from '../firebase/authError';
+import { useFirebase } from '../firebase/FirebaseProvider';
 import { nexusApi } from '../services/api';
 import type { NavTab } from '../types/nav';
 import type { AITriageResult, EscalationLevel, Incident, RunbookRecord } from '../types/nexus';
@@ -40,6 +43,7 @@ export function AITriagePage({
   onDataChanged,
 }: AITriagePageProps) {
   const { isDemoMode } = useOperatingMode();
+  const { user, authReady, authBusy, signInWithGoogle } = useFirebase();
   const [triageResults, setTriageResults] = useState<AITriageResult[]>([]);
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [runbooks, setRunbooks] = useState<RunbookRecord[]>([]);
@@ -49,25 +53,41 @@ export function AITriagePage({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [checkedSteps, setCheckedSteps] = useState<Record<string, boolean>>({});
 
+  const liveAuthBlocked = !isDemoMode && authReady && !user;
   const targetIncidentId = selectedIncidentId || incidents[0]?.id || '';
 
   const loadTriageData = useCallback(async () => {
+    if (!isDemoMode && !authReady) {
+      return;
+    }
+    if (!isDemoMode && !user) {
+      setTriageResults([]);
+      setIncidents([]);
+      setRunbooks([]);
+      setErrorMsg(null);
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
+    setErrorMsg(null);
     try {
       const res = await nexusApi.listTriage();
       setTriageResults(res.triageResults);
       setIncidents(res.incidents);
       setRunbooks(res.runbooks);
     } catch (err) {
-      onToast('error', 'Failed to load AI Triage Center', err instanceof Error ? err.message : undefined);
+      const msg = err instanceof Error ? err.message : 'Failed to load AI Triage Center.';
+      setErrorMsg(msg);
+      onToast('error', 'Failed to load AI Triage Center', msg);
     } finally {
       setLoading(false);
     }
-  }, [onToast]);
+  }, [isDemoMode, authReady, user, onToast]);
 
   useEffect(() => {
     void loadTriageData();
-  }, [loadTriageData, isDemoMode]);
+  }, [loadTriageData, isDemoMode, authReady, user?.uid, user?.emailVerified]);
 
   useEffect(() => {
     if (!selectedIncidentId && incidents[0]) {
@@ -75,8 +95,21 @@ export function AITriagePage({
     }
   }, [selectedIncidentId, incidents, onSelectIncident]);
 
+  const handleLiveSignIn = async () => {
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      const formatted = formatFirebaseAuthError(err);
+      onToast('error', formatted.title, formatted.message);
+    }
+  };
+
   const handleRunTriage = async (useDemoFallback: boolean) => {
     if (!targetIncidentId || running) return;
+    if (!isDemoMode && !user) {
+      onToast('warning', 'Sign in required', 'Sign in with an authorized Google operator account to run LIVE MODE triage.');
+      return;
+    }
     setRunning(true);
     setErrorMsg(null);
     try {
@@ -98,6 +131,10 @@ export function AITriagePage({
   };
 
   const handleAutoProcess = async () => {
+    if (!isDemoMode && !user) {
+      onToast('warning', 'Sign in required', 'Sign in with an authorized Google operator account to auto-triage LIVE MODE incidents.');
+      return;
+    }
     setAutoRunning(true);
     setErrorMsg(null);
     try {
@@ -114,7 +151,9 @@ export function AITriagePage({
       await loadTriageData();
       onDataChanged();
     } catch (err) {
-      onToast('error', 'Auto-triage batch failed', err instanceof Error ? err.message : undefined);
+      const msg = err instanceof Error ? err.message : 'Auto-triage batch failed.';
+      setErrorMsg(msg);
+      onToast('error', 'Auto-triage batch failed', msg);
     } finally {
       setAutoRunning(false);
     }
@@ -145,7 +184,7 @@ export function AITriagePage({
 
           <button
             type="button"
-            disabled={autoRunning}
+            disabled={autoRunning || liveAuthBlocked}
             onClick={() => void handleAutoProcess()}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-xs font-medium text-cyan-200 whitespace-nowrap disabled:opacity-50 shrink-0"
           >
@@ -159,11 +198,12 @@ export function AITriagePage({
             <label className="block text-slate-400 mb-1">Target Incident for Triage</label>
             <select
               value={targetIncidentId}
+              disabled={liveAuthBlocked}
               onChange={(e) => {
                 setErrorMsg(null);
                 onSelectIncident(e.target.value);
               }}
-              className="w-full rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-slate-100"
+              className="w-full rounded-lg border border-slate-700 bg-[#070B14] px-3 py-2 text-slate-100 disabled:opacity-50"
             >
               {incidents.map((inc) => (
                 <option key={inc.id} value={inc.id}>
@@ -187,7 +227,7 @@ export function AITriagePage({
             ) : (
               <button
                 type="button"
-                disabled={running || !targetIncidentId}
+                disabled={running || !targetIncidentId || liveAuthBlocked}
                 onClick={() => void handleRunTriage(false)}
                 className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-medium disabled:opacity-50 whitespace-nowrap"
               >
@@ -201,7 +241,7 @@ export function AITriagePage({
             <div className="md:col-span-3">
               <button
                 type="button"
-                disabled={running || !targetIncidentId}
+                disabled={running || !targetIncidentId || liveAuthBlocked}
                 onClick={() => void handleRunTriage(true)}
                 className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg border border-slate-700 bg-[#070B14] hover:bg-slate-800 text-slate-200 font-medium disabled:opacity-50 whitespace-nowrap"
               >
@@ -213,6 +253,30 @@ export function AITriagePage({
         </div>
       </div>
 
+      {/* Explicit Sign-In Gate in LIVE MODE */}
+      {liveAuthBlocked && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-100">
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">Google Sign-In Required for LIVE MODE AI Triage</p>
+              <p className="text-amber-200/85 mt-0.5">
+                Sign in with an authorized Google administrator account to read Cloud Firestore runbooks and run Gemini AI Triage. Switch to DEMO MODE to test locally without credentials.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={authBusy}
+            onClick={() => void handleLiveSignIn()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold whitespace-nowrap shrink-0 disabled:opacity-50"
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            <span>{authBusy ? 'Signing in...' : 'Sign in with Google'}</span>
+          </button>
+        </div>
+      )}
+
       {/* Explicit Error Banner with Demo Triage Option */}
       {errorMsg && (
         <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-rose-200">
@@ -223,13 +287,15 @@ export function AITriagePage({
               <p className="text-rose-200/85 mt-0.5">{errorMsg}</p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => void handleRunTriage(true)}
-            className="px-3 py-1.5 rounded-lg border border-slate-600 bg-[#070B14] hover:bg-slate-800 text-slate-200 whitespace-nowrap shrink-0"
-          >
-            Run Demo Triage
-          </button>
+          {targetIncidentId && !liveAuthBlocked && (
+            <button
+              type="button"
+              onClick={() => void handleRunTriage(true)}
+              className="px-3 py-1.5 rounded-lg border border-slate-600 bg-[#070B14] hover:bg-slate-800 text-slate-200 whitespace-nowrap shrink-0"
+            >
+              Run Demo Triage
+            </button>
+          )}
         </div>
       )}
 
